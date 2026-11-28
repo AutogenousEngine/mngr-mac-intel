@@ -270,7 +270,7 @@ resources/linux-x64/payload/       uv, git, lima, desync, restic, curl, unison,
                                    shared payload
 ```
 
-The shared payload (wheels, the runtime pyproject + lockfile with the bundled client config, the latchkey bundle) is built once under `resources/shared/` and copied into every target tree; the staging copy is then removed. `todesktop.js` names exactly one source per target under `targetOverrides` (`mac.arm64` gets `resources/darwin-arm64/payload/`, `linux.x64` gets `resources/linux-x64/payload/`) and no base `extraResources` list: the build service shipped the base list's bytes to Linux under every `platformOverrides` shape tried, which is how three builds produced Linux packages with no tools or with arm64 Mach-O tools (the spec records them). Both sources are directories named `payload` because ToDesktop pairs the per-target lists by `to` plus the source directory's name. The runtime resolves the same paths (`paths.getResourcesDir()`, which is `process.resourcesPath`) on every target. `SHIPPED_TARGETS` in `download-binaries.js` is the list of targets, and `assertStagedExecutablesMatchTarget` refuses a staged directory whose executables are the wrong format for it, by reading the ELF or Mach-O header of every provisioned binary. That assertion is what would have caught the first Linux AppImage, which shipped the build host's arm64 Mach-O tools inside an x86_64 app.
+The shared payload (wheels, the runtime pyproject + lockfile with the bundled client config, the latchkey bundle) is built once under `resources/shared/` and copied into every target tree; the staging copy is then removed. `todesktop.js` names exactly one source per target under `targetOverrides` (`mac.arm64` gets `resources/darwin-arm64/payload/`, `mac.x64` gets `resources/darwin-x64/payload/` (experimental, see "macOS Intel" below), `linux.x64` gets `resources/linux-x64/payload/`) and no base `extraResources` list: the build service shipped the base list's bytes to Linux under every `platformOverrides` shape tried, which is how three builds produced Linux packages with no tools or with arm64 Mach-O tools (the spec records them). Both sources are directories named `payload` because ToDesktop pairs the per-target lists by `to` plus the source directory's name. The runtime resolves the same paths (`paths.getResourcesDir()`, which is `process.resourcesPath`) on every target. `SHIPPED_TARGETS` in `download-binaries.js` is the list of targets, and `assertStagedExecutablesMatchTarget` refuses a staged directory whose executables are the wrong format for it, by reading the ELF or Mach-O header of every provisioned binary. That assertion is what would have caught the first Linux AppImage, which shipped the build host's arm64 Mach-O tools inside an x86_64 app.
 
 What `build.js` stages is `scripts/download-binaries.js`'s `BINARIES` table, iterated -- not a list written out a second time. Naming the downloaders individually is what shipped `desync`, and later the latchkey `curl`, staged by nothing that reaches the app.
 
@@ -301,9 +301,21 @@ A packaged macOS build starts only from an Applications folder (`electron/instal
 
 Electron's check accepts every Applications folder, `~/Applications` included, and any path with a folder named `Applications` in it, so a test harness that wants a build outside `/Applications` puts it under such a folder. Unpackaged runs, Linux and Windows are unaffected, and so is ToDesktop's smoke test (`isSmokeTestMode`), which cannot answer a dialog.
 
-### macOS Intel (x86_64) is not supported
+### macOS Intel (x86_64): experimental, unreleased
 
-Only the arm64 mac artifacts are built: the Intel (x64) and universal mac targets are disabled in the ToDesktop dashboard (the config schema exposes no arch selection, so the dashboard is where that decision lives), and `.github/workflows/minds-launch-to-msg.yml` fetches and verifies arm64 only. Supporting Intel would need a `darwin-x64` entry in `SHIPPED_TARGETS` plus either a per-arch `extraResources` mapping or `lipo`-merged universal binaries, and a pre-baked x86_64 Lima image, without which an Intel app's prefetch reports `VERSION_UNAVAILABLE` and builds in-VM anyway.
+No Intel mac artifact is published. The repo carries the pieces a build would need, but nothing outside it has been switched on or verified, and the app has only been run as dev mode under Rosetta on an Apple silicon Mac, never on Intel hardware.
+
+In the repo:
+
+- `SHIPPED_TARGETS` in `download-binaries.js` has a `darwin-x64` entry, and `todesktop.js` maps `mac.x64` to `resources/darwin-x64/payload/` beside the arm64 and Linux entries (same per-target `extraResources` scheme as above, no base list).
+- The root `pyproject.toml` has `[tool.uv] constraint-dependencies` capping `cbor2<5.8`, `cryptography<49` and `argon2-cffi-bindings<26`, gated on `sys_platform == 'darwin' and platform_machine == 'x86_64'`. Newer releases of these three publish no x86_64 macOS wheel, so without the caps `uv sync` on an Intel Mac builds them from source and needs Rust and OpenSSL toolchains. The markers leave arm64 mac, Linux and Windows resolution unchanged. The caps carry a `CLEANUP` note: drop them once all three ship Intel mac wheels again.
+
+Outside the repo, still as before:
+
+- The Intel (x64) and universal mac targets are disabled in the ToDesktop dashboard (the config schema exposes no arch selection, so the dashboard is where that is set). Nothing builds an Intel app until it is enabled there.
+- `.github/workflows/minds-launch-to-msg.yml` fetches and verifies arm64 only, so no CI covers an Intel build.
+- There is no pre-baked x86_64 Lima image, so an Intel app's prefetch reports `VERSION_UNAVAILABLE` and builds in-VM.
+- Lima x86_64 guests on an Intel host are untested.
 
 ### Linux
 
@@ -548,7 +560,7 @@ pnpm build                        # Prepare resources
 pnpm exec todesktop build         # Upload to ToDesktop for native builds
 ```
 
-ToDesktop builds the macOS arm64 native installer (.zip / .dmg) and the Linux x86_64 packages (.deb / AppImage) from one upload, and handles code signing, notarization, and the auto-update infrastructure. Which targets it builds is set in the ToDesktop dashboard (mac Intel and universal are off, the `.deb` is on); how each platform's resources are staged is in "How the shipped binaries are chosen" above, and the Linux specifics are in "Linux". There is no Windows target, and no packaged Linux arm64 build: `download-binaries.js` provisions linux/arm64 binaries for dev-mode runs only (exercised on a Raspberry Pi; see [raspberry-pi.md](./raspberry-pi.md)). The release pipeline (`minds-launch-to-msg.yml`) verifies the macOS app end to end and the Linux artifacts structurally.
+ToDesktop builds the macOS arm64 native installer (.zip / .dmg) and the Linux x86_64 packages (.deb / AppImage) from one upload, and handles code signing, notarization, and the auto-update infrastructure. Which targets it builds is set in the ToDesktop dashboard (mac Intel and universal are off, the `.deb` is on; the repo-side Intel pieces are described under "macOS Intel (x86_64)"); how each platform's resources are staged is in "How the shipped binaries are chosen" above, and the Linux specifics are in "Linux". There is no Windows target, and no packaged Linux arm64 build: `download-binaries.js` provisions linux/arm64 binaries for dev-mode runs only (exercised on a Raspberry Pi; see [raspberry-pi.md](./raspberry-pi.md)). The release pipeline (`minds-launch-to-msg.yml`) verifies the macOS app end to end and the Linux artifacts structurally.
 
 The build script (`scripts/build.js`) builds a wheel for every workspace package into the shared payload (`resources/shared/wheels/`), rewrites `[tool.uv.sources]` in the staged `resources/shared/pyproject/pyproject.toml` to point each workspace package at its bundled wheel, then runs `uv lock` in-place to regenerate `uv.lock` beside it against the rewritten pyproject. The shared payload is then copied into every target tree, so the app reads them as `<resources>/wheels/` and `<resources>/pyproject/`. The regenerated lockfile is what ships in the app bundle; the committed `electron/pyproject/uv.lock` is the dev-time lock and does not constrain a build.
 
