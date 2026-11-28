@@ -39,6 +39,16 @@ exclude-newer-package = { certifi = "2026-10-21T00:00:00Z", filelock = "2026-10-
 # 3.10.0, and the release lifting the cap postdates the cutoff.
 # CLEANUP: drop once exclude-newer above admits pyinfra 3.11.0 (uploaded 2026-11-09).
 override-dependencies = ["paramiko==5.0.1"]
+# Intel macOS (darwin x86_64): newer cbor2 (>=5.8), cryptography (>=49) and argon2-cffi-bindings (>=26) publish
+# no x86_64 macOS wheel, so uv would build them from source (needs Rust / OpenSSL
+# toolchains). Cap them (and argon2-cffi-bindings >=26) to the newest releases that ship x86_64 or universal2
+# wheels. Markers keep arm64 mac, linux and windows resolving as before.
+# CLEANUP: drop once both packages ship Intel mac wheels again.
+constraint-dependencies = [
+    "cbor2<5.8; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "cryptography<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "argon2-cffi-bindings<26; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+]
 
 [tool.uv.sources]
 imbue-common = { workspace = true }
