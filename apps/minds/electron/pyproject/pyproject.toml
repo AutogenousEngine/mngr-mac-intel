@@ -65,6 +65,13 @@ required-environments = [
     "sys_platform == 'darwin' and platform_machine == 'arm64'",
     "sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
+# Intel macOS only: newer releases ship no x86_64 mac wheel and would build from source.
+# Mirrors the root pyproject.toml constraint-dependencies; drop both together.
+constraint-dependencies = [
+    "cbor2<5.8; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "cryptography<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "argon2-cffi-bindings<26; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+]
 
 [tool.uv.sources]
 minds = { path = "../../../../apps/minds", editable = true }
