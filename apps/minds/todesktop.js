@@ -42,6 +42,7 @@ module.exports = {
   targetOverrides: {
     mac: {
       arm64: { extraResources: [{ from: 'resources/darwin-arm64/payload/', to: '.' }] },
+      x64: { extraResources: [{ from: 'resources/darwin-x64/payload/', to: '.' }] },
     },
     linux: {
       x64: { extraResources: [{ from: 'resources/linux-x64/payload/', to: '.' }] },

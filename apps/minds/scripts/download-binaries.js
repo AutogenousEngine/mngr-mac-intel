@@ -164,6 +164,7 @@ function getPlatformArch() {
  */
 const SHIPPED_TARGETS = [
   { platform: 'darwin', arch: 'aarch64', dirName: 'darwin-arm64' },
+  { platform: 'darwin', arch: 'x86_64', dirName: 'darwin-x64' },
   { platform: 'linux', arch: 'x86_64', dirName: 'linux-x64' },
 ];
 
