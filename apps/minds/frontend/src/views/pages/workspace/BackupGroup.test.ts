@@ -3,6 +3,7 @@ import m from "mithril";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearAppContextForTests,
+  getAppContext,
   registerAppContext,
 } from "../../../app-context";
 import { createEmptyStores } from "../../../models/boot";
@@ -14,6 +15,7 @@ import {
   mountInBody,
   primaryButtonLabels,
   settle,
+  workspacesMessage,
 } from "../../../testing";
 import { ShellState } from "../../shell/shell-state";
 import { BackupGroup } from "./BackupGroup";
@@ -96,6 +98,79 @@ afterEach(() => {
   document.body.replaceChildren();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe("BackupGroup's notice of backups that stay on this computer", () => {
+  const LISTING = {
+    is_configured: true,
+    snapshots: [{ snapshot_id: "snap-1", time: "2026-01-01T00:00:00Z" }],
+    snapshots_total: 1,
+  };
+
+  it("says they can be restored from this computer only, with a link that opens Settings on the account's card", async () => {
+    stubBackupRoutes({
+      check: { check_state: "OK" },
+      listing: { ...LISTING, is_restorable_from_this_device_only: true },
+    });
+    const { stores } = getAppContext();
+    stores.workspaces.applyWorkspacesMessage(
+      workspacesMessage({
+        workspaces: [
+          {
+            ...workspacesMessage().workspaces[0],
+            id: AGENT_ID,
+            account_user_id: "user-alice",
+          },
+        ],
+      }),
+    );
+    vi.spyOn(m.route, "get").mockReturnValue(
+      `/settings?account=user-alice&tab=workspace&settings_workspace=${AGENT_ID}&group=backup`,
+    );
+    const routed = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
+    const root = await mountGroup();
+
+    const notice = root.querySelector<HTMLElement>(
+      "#backup-restorable-here-only",
+    )!;
+    expect(notice.textContent).toBe(
+      "These backups can be restored from this computer only. Set a master password to restore them from another one.",
+    );
+    const link = notice.querySelector<HTMLAnchorElement>(
+      "#backup-set-master-password-link",
+    )!;
+    expect(link.textContent).toBe(
+      "Set a master password to restore them from another one.",
+    );
+
+    link.click();
+
+    expect(routed).toHaveBeenCalledTimes(1);
+    const [route, , options] = routed.mock.calls[0];
+    expect(options).toEqual({ replace: true });
+    const place = new URLSearchParams(String(route).split("?")[1]);
+    expect(String(route).split("?")[0]).toBe("/settings");
+    expect(place.get("tab")).toBe("accounts");
+    expect(place.get("settings_account")).toBe("user-alice");
+  });
+
+  it("says nothing for a workspace whose backups its record can carry", async () => {
+    stubBackupRoutes({
+      check: { check_state: "OK" },
+      listing: { ...LISTING, is_restorable_from_this_device_only: false },
+    });
+    const root = await mountGroup();
+
+    expect(root.querySelector("#backup-restorable-here-only")).toBeNull();
+    expect(root.textContent).not.toContain("from this computer only");
+  });
+
+  it("says nothing when the listing does not say", async () => {
+    stubBackupRoutes({ check: { check_state: "OK" }, listing: LISTING });
+    const root = await mountGroup();
+
+    expect(root.querySelector("#backup-restorable-here-only")).toBeNull();
+  });
 });
 
 describe("BackupGroup", () => {
@@ -196,6 +271,26 @@ describe("BackupGroup", () => {
     ]);
   });
 
+  it("says that the window's login has lapsed when that refused a verification change, and offers no retry of it", async () => {
+    stubBackupRoutes({
+      check: { check_state: "OK", is_verification_enabled: true },
+      verificationStatus: 401,
+    });
+    const root = await mountGroup();
+
+    buttonLabelled(root, "Disable").click();
+    await settle();
+    m.redraw.sync();
+    const notice = root.querySelector<HTMLElement>(
+      "#backup-verification-error",
+    )!;
+
+    expect(notice.textContent).toContain(
+      "Imbue Studio needs to restart to reconnect this window.",
+    );
+    expect(buttonLabels(notice)).not.toContain("Try again");
+  });
+
   it("gives an unreadable backup listing one notice and one retry, which reads the missing check again too", async () => {
     const requests = stubBackupRoutes({
       check: null,
@@ -222,9 +317,12 @@ describe("BackupGroup", () => {
     buttonLabelled(root, "Check again").click();
     await settle();
 
-    expect(requests.gets).toEqual([
-      `/api/v1/workspaces/${AGENT_ID}/backups?limit=5`,
+    // The listing asks the workspace what it serves before it asks this
+    // computer, and the check is read beside it.
+    expect([...requests.gets].sort()).toEqual([
       `/api/v1/workspaces/${AGENT_ID}/backup-check`,
+      `/api/v1/workspaces/${AGENT_ID}/backups?limit=5`,
+      `/ui/api/passthrough/workspace/${AGENT_ID}/system_interface/api/workspace/status`,
     ]);
   });
 

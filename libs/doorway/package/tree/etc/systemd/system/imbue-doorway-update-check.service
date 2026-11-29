@@ -1,0 +1,12 @@
+[Unit]
+Description=Read the doorway's release channel for a newer version
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# The channel to read, when the doorway named one. Without the file, the
+# channel the machine already follows is read.
+EnvironmentFile=-{{ update_request_dir }}/check.env
+ExecStart={{ updater_path }} check
+TimeoutStartSec=10min

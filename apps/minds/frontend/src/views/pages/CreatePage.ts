@@ -8,6 +8,10 @@
 // without an account", the creation page's Retry): there the masthead is the
 // modal's, the caller picks the opening preset, and a successful submit
 // reports the operation id instead of routing.
+//
+// A create that raises the question of setting a master password (a
+// workspace that is not on Imbue Cloud, with backups, under an account that
+// has none) asks it in a dialog first, and goes out once it is answered.
 
 import m from "mithril";
 import { getAppContext } from "../../app-context";
@@ -19,9 +23,13 @@ import {
   fetchCreateFormDefaults,
   submitCreateRequest,
 } from "../../models/create";
+import { TextResponseBody } from "../../models/errors";
 import type { ErrorAction } from "../../models/errors";
+import { BackupsQuestionModel } from "../../models/masterPassword";
 import type { ConnectionOwnerOption } from "../../models/providers";
 import { LOCAL_PROFILE_USER_ID } from "../../models/providers";
+import { computerFor } from "../../platform/adapter";
+import { getPlatform } from "../../platform/current";
 import { Button, ButtonSubmit } from "../components/Button";
 import { FormLabel, Select, TextInput, Textarea } from "../components/FormControls";
 import { Link } from "../components/Link";
@@ -31,6 +39,7 @@ import { DialogCloseButton, Modal, type ModalBackdrop } from "../components/Moda
 import { ErrorNotice, restartAppActions } from "../components/ErrorDisplay";
 import { InlineError } from "../components/errorDesign";
 import { variantBesideErrors } from "../components/variantBesideErrors";
+import { BackupsQuestionDialog } from "./create/BackupsQuestionDialog";
 import { CloudAccountsModal, CloudAccountsModalState } from "./create/CloudAccountsModal";
 import { slowStartNotice } from "./create/ComputeNotices";
 import { PresetCards } from "./create/PresetCards";
@@ -43,6 +52,7 @@ import {
   CreateFormModel,
   SIGNED_IN_ACCOUNT_NOT_READY,
   createSubmitRefusal,
+  isMasterPasswordRequiredRefusal,
   presetOpensAdvanced,
   regionChoiceLabel,
 } from "./create/form-model";
@@ -62,6 +72,8 @@ export interface CreatePageAttrs {
   /** Embedded mode's outcome: called with the new attempt's operation id instead of routing. */
   onSubmitted?: (operationId: string) => void;
 }
+
+export const USE_DOORWAY_LABEL = "Run this workspace's machine on the doorway (experimental)";
 
 /**
  * The create form in a modal, as the sign-in page's "Use without an account"
@@ -119,6 +131,7 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
       model.submitErrorField = "";
     },
   });
+  const backupsQuestion = new BackupsQuestionModel();
   let hostNameDebounce: ReturnType<typeof setTimeout> | null = null;
   let availabilitySequence = 0;
 
@@ -165,20 +178,25 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
         m.redraw();
         return;
       }
-      const url = model.hostNameAvailabilityUrl();
+      // Whether a name is taken is asked of the user's own providers; where
+      // there are none, the format is all there is to check.
+      const computer = computerFor(getPlatform(), "hasLocalProviders");
+      if (computer === null) {
+        m.redraw();
+        return;
+      }
+      const key = model.hostNameAvailabilityKey();
       const sequence = ++availabilitySequence;
-      fetch(url, {
-        credentials: "same-origin",
-        headers: { Accept: "application/json" },
-      })
-        .then((response) =>
-          response.ok
-            ? (response.json() as Promise<{ available?: boolean }>)
-            : null,
-        )
-        .then((data) => {
+      computer.hostNames
+        .availability(model.hostNameAvailabilityQuery())
+        .then((result) => {
+          // Only a JSON answer to a check that succeeded is a verdict.
+          const data =
+            result.ok && !(result.body instanceof TextResponseBody)
+              ? (result.body as { available?: boolean } | null)
+              : null;
           if (sequence !== availabilitySequence || data === null) return;
-          model.applyAvailabilityVerdict(url, data.available !== false);
+          model.applyAvailabilityVerdict(key, data.available !== false);
           m.redraw();
         })
         .catch(() => undefined);
@@ -216,10 +234,26 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
       }
       return;
     }
+    if (model.isMasterPasswordQuestionRaised()) {
+      askAboutBackups(isAfterSignIn);
+      return;
+    }
     model.isSubmitting = true;
     model.submitError = "";
     model.submitErrorField = "";
     postCreate(isAfterSignIn);
+  }
+
+  /** Ask whether to set a master password, and send the create once the account has answered. */
+  function askAboutBackups(isAfterSignIn: boolean): void {
+    backupsQuestion.ask(
+      model.accountId,
+      (answer) => {
+        model.noteMasterPasswordAnswer(answer);
+        if (!isRemoved) createNow(isAfterSignIn);
+      },
+      () => model.noteMasterPasswordAnswer("SET"),
+    );
   }
 
   function postCreate(isAfterSignIn: boolean): void {
@@ -236,6 +270,14 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
         } else {
           m.route.set(`/creating/${result.data.operation_id}`);
         }
+        return;
+      }
+      if (isMasterPasswordRequiredRefusal(result)) {
+        // The account's answer moved since the form read it.
+        model.isSubmitting = false;
+        model.noteMasterPasswordUnanswered();
+        askAboutBackups(isAfterSignIn);
+        m.redraw();
         return;
       }
       const error = createSubmitRefusal(result);
@@ -269,6 +311,8 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
         return !model.hostNameError;
       case "backup_api_key_env":
         return model.backupProvider === "API_KEY";
+      case "use_doorway":
+        return model.isDoorwayOffered();
       default:
         return false;
     }
@@ -349,6 +393,7 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
     const regionOptions = model.regionOptions();
     const instanceTypeOptions = model.instanceTypeOptions();
     const pinnedRegion = model.pinnedRegion();
+    const capabilities = getPlatform().capabilities;
     return m(
       "div",
       {
@@ -386,7 +431,7 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
               : m("p", { id: "host-name-error", class: "hidden" }),
             fieldError("host_name"),
           ]),
-          m("div", [
+          !capabilities.hasLocalProviders ? null : m("div", [
             m("div", { class: "flex items-start justify-between gap-3" }, [
               m("div", [
                 m(
@@ -501,7 +546,7 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
               "launch-mode-prerequisite",
             ),
           ]),
-          m("div", [
+          !capabilities.hasBackupDestinationChoice ? null : m("div", [
             m("div", { class: "flex items-center justify-between gap-3" }, [
               m(
                 FormLabel,
@@ -584,7 +629,7 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
                 ])
               : null,
           ]),
-          m("div", { id: "web-access-row" }, [
+          !capabilities.hasPublishing ? null : m("div", { id: "web-access-row" }, [
             m("div", { class: "flex items-center justify-between gap-3" }, [
               m(
                 FormLabel,
@@ -743,6 +788,35 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
                 ),
               ])
             : null,
+          model.isDoorwayOffered()
+            ? m("div", { id: "use-doorway-row" }, [
+                m("div", { class: "flex items-center justify-between gap-3" }, [
+                  m(
+                    FormLabel,
+                    { target: "use_doorway", inline: true },
+                    USE_DOORWAY_LABEL,
+                  ),
+                  m("span", { class: "flex shrink-0 items-center gap-2" }, [
+                    renderSwitch({
+                      id: "use_doorway",
+                      isOn: model.useDoorway,
+                      label: USE_DOORWAY_LABEL,
+                      onFlip: (isOn) => {
+                        model.useDoorway = isOn;
+                      },
+                    }),
+                    renderSwitchWord({
+                      id: "use-doorway-word",
+                      isOn: model.useDoorway,
+                    }),
+                  ]),
+                ]),
+                fieldError("use_doorway"),
+              ])
+            : null,
+          // Which template a workspace is made from is the release channel's
+          // where a create names none, and the form then offers neither field.
+          !capabilities.hasTemplateChoice ? null : [
           m("hr", { class: "border-t border-dashed border-default my-2" }),
           m("div", [
             m(FormLabel, { target: "git_url" }, "Repository"),
@@ -781,6 +855,7 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
               },
             }),
           ]),
+          ],
         ]),
       ],
     );
@@ -826,12 +901,15 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
     },
     view() {
       const defaults = model.defaults;
+      const capabilities = getPlatform().capabilities;
       const ownerOptions = getAppContext().stores.providers.connectionOwnerOptions();
       // Embedded, the modal is the page: no centering container, and the
       // masthead is the modal's own title.
       const container = (content: m.Children): m.Children =>
         isEmbedded ? m("div", { class: "w-full" }, content) : m(PageNarrowContainer, { padding: "form", maxWidth: "max-w-[720px]" }, content);
-      return container(
+      return container([
+        // Beside the form and not in it: the dialog is a form of its own.
+        m(BackupsQuestionDialog, { model: backupsQuestion }),
         defaults === null
           ? m("p", { class: "type-helper text-tertiary text-center " + (isEmbedded ? "py-12" : "pt-24") }, model.loadError || "Loading…")
           : m(
@@ -859,10 +937,17 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
               [
                 isEmbedded
                   ? null
-                  : m("div", { class: "text-center mb-12" }, [
-                      m("p", { class: "type-label uppercase tracking-wide text-secondary" }, "Create a workspace"),
-                      m("h1", { class: "type-heading-lg text-primary mt-1" }, "Where should it run?"),
-                    ]),
+                  : m(
+                      "div",
+                      { class: "text-center mb-12" },
+                      // The question is the provider choice's: with one place to run, the page is named for what it does.
+                      capabilities.hasLocalProviders
+                        ? [
+                            m("p", { class: "type-label uppercase tracking-wide text-secondary" }, "Create a workspace"),
+                            m("h1", { class: "type-heading-lg text-primary mt-1" }, "Where should it run?"),
+                          ]
+                        : m("h1", { class: "type-heading-lg text-primary" }, "Create a workspace"),
+                    ),
                 model.retryUnavailableReason
                   ? m(ErrorNotice, {
                       id: "retry-unavailable",
@@ -885,15 +970,17 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
                 m("div", { id: "simple-view", class: model.isAdvancedOpen ? "hidden" : "" }, [
                   // The radio group owns only the cards: the notice below it
                   // carries its own controls, which are not part of the choice.
-                  m(
-                    "div",
-                    { role: "radiogroup", "aria-label": "Where to run your workspace" },
-                    m(PresetCards, {
-                      selectedPreset: model.selectedPreset,
-                      isRemoteOffered: !isDeviceWindow(),
-                      onSelect: selectPreset,
-                    }),
-                  ),
+                  capabilities.hasLocalProviders
+                    ? m(
+                        "div",
+                        { role: "radiogroup", "aria-label": "Where to run your workspace" },
+                        m(PresetCards, {
+                          selectedPreset: model.selectedPreset,
+                          isRemoteOffered: !isDeviceWindow(),
+                          onSelect: selectPreset,
+                        }),
+                      )
+                    : null,
                   // The local card stays selectable: the notice says what to
                   // install so the machine can run it, and "Check again"
                   // re-probes without leaving the page. It covers whatever
@@ -918,7 +1005,7 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
                           "type-helper text-tertiary truncate max-w-[260px]",
                       },
                       model.selectedAccountEmail() ||
-                        "No account (this device only)",
+                        (capabilities.hasDeviceAccount ? "No account (this device only)" : ""),
                     ),
                     !model.isAdvancedOpen
                       ? m(
@@ -976,19 +1063,21 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
                     model.isSubmitting ? "Creating..." : "Create",
                   ),
                 ),
-                m(CloudAccountsModal, {
-                  state: connectionModal,
-                  regionOptionsByBackend: defaults.region_options_by_launch_mode,
-                  backends: defaults.connection_backends,
-                  ownerOptions,
-                  onAccountAdded: (account) => {
-                    model.adoptConnection(account);
-                    scheduleHostNameValidation();
-                  },
-                }),
+                capabilities.hasLocalProviders
+                  ? m(CloudAccountsModal, {
+                      state: connectionModal,
+                      regionOptionsByBackend: defaults.region_options_by_launch_mode,
+                      backends: defaults.connection_backends,
+                      ownerOptions,
+                      onAccountAdded: (account) => {
+                        model.adoptConnection(account);
+                        scheduleHostNameValidation();
+                      },
+                    })
+                  : null,
               ],
             ),
-      );
+      ]);
     },
   };
 };

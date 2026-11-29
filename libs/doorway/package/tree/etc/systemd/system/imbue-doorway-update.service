@@ -1,0 +1,11 @@
+[Unit]
+Description=Install the version of the doorway this machine's owner asked for
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile={{ update_request_dir }}/request.env
+ExecStart={{ updater_path }} run
+# A run that hangs is ended, so that the owner can start it again.
+TimeoutStartSec=30min

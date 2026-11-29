@@ -1,0 +1,13 @@
+#!/bin/sh
+# On removal, stop the doorway and its daily check before their files go away.
+# An upgrade keeps the doorway running: the install that follows restarts it.
+set -eu
+
+case "${1:-}" in
+  remove)
+    systemctl disable --now imbue-doorway-update-check.timer >/dev/null 2>&1 || true
+    systemctl disable imbue-doorway-update-resume.service >/dev/null 2>&1 || true
+    systemctl disable --now imbue-doorway >/dev/null 2>&1 || true
+    ;;
+  *) ;;
+esac

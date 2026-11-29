@@ -107,6 +107,58 @@ deploy-backup-store env:
 test-backup-store-worker:
   cd apps/backup_store/worker && pnpm install --frozen-lockfile && pnpm run typecheck && pnpm test
 
+# Type-check, build and test the doorway (libs/doorway).
+[group("doorway")]
+test-doorway:
+  cd libs/doorway && pnpm install --frozen-lockfile && pnpm run typecheck && pnpm run build && pnpm test
+
+# Writes a development build of the .deb for each architecture named (amd64,
+# arm64; amd64 when none is), the script that installs the doorway on a
+# machine, and a manifest that names them. A build removes the packages of the
+# one before it, so name every architecture whose machines are to be served.
+# The first build fetches what the package carries into
+# libs/doorway/.package-cache. The built doorway is moved into libs/doorway/dist
+# whole, so an app that runs its doorway from this checkout is never left
+# without one while it is built. The next start of that doorway runs the new
+# build.
+# Build the doorway and its machine package (libs/doorway/dist-package).
+[group("doorway")]
+doorway-package *architectures="amd64":
+  cd libs/doorway && pnpm install --frozen-lockfile && node scripts/build-package.mjs {{ prepend("--arch ", architectures) }}
+
+# Marks the machine and runs a provisioning pass, so its software changes with
+# the recipe. Run it in an activated minds env: the pass has to use the latchkey
+# directory and program the app itself uses for that env, which hold this
+# computer's record of the machine. A move to the doorway installs the package
+# `just doorway-package` built.
+# Move a workspace's machine to the doorway (generation 2) or back to the mngr-latchkey package (1).
+[group("doorway")]
+doorway-set-machine-generation host_id agent_id generation:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  # An activation exports both; MNGR_HOST_DIR alone is also what an mngr agent's shell holds.
+  if [ -z "${MINDS_ROOT_NAME:-}" ] || [ -z "${MNGR_HOST_DIR:-}" ]; then
+    echo "error: no minds env activated in this shell." >&2
+    echo "       Run \`eval \"\$(uv run minds-admin env activate <name>)\"\` first." >&2
+    exit 2
+  fi
+  latchkey_directory="${MNGR_LATCHKEY_DIRECTORY:-$(dirname "$MNGR_HOST_DIR")/latchkey}"
+  latchkey_binary="${MNGR_LATCHKEY_BINARY:-$PWD/apps/minds/node_modules/.bin/latchkey}"
+  package_arguments=()
+  if [ "{{generation}}" = "2" ]; then
+    # Production and staging follow the release repository, and every other env the dev one, as the app's own
+    # passes have their machines.
+    case "$MINDS_ROOT_NAME" in
+      minds|minds-staging) doorway_repository=release ;;
+      *) doorway_repository=dev ;;
+    esac
+    package_arguments=(--doorway-package-directory libs/doorway/dist-package --doorway-repository "$doorway_repository")
+  fi
+  uv run mngr latchkey set-machine-generation \
+    --latchkey-directory "$latchkey_directory" --latchkey-binary "$latchkey_binary" \
+    --host-id {{host_id}} --agent-id {{agent_id}} --generation {{generation}} \
+    ${package_arguments[@]+"${package_arguments[@]}"}
+
 # Run the minds JS suites (Electron shell node:test units + SPA frontend vitest).
 [group("minds test")]
 test-minds-js:

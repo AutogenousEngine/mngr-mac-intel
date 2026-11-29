@@ -49,6 +49,30 @@ A local workspace has no machine of its own -- its agents run here, on the
 credentials and the permissions file this computer keeps -- so for those every
 method is a no-op and the local edit is the whole change.
 
+A machine that names the operation that sets a route keeps a policy of its
+own, for third-party services alone, and takes none from a computer. The file
+this computer keeps for its host is then this computer's own: what its gateway
+checks a request the machine forwards against. An edit of it is the whole
+change, and a caller finds out before it would push
+(:meth:`MachineOperator.host_with_own_policy`), since a push to such a machine
+is refused where it is made. The first time this computer meets such a machine
+it makes the file its own (:meth:`MachineOperator.take_over_own_policy`).
+
+One change is carried to this computer's own doorway as well as to a machine's:
+whether a workspace has web access (:meth:`MachineOperator.set_web_access`).
+The doorway that serves a workspace keeps a listener for the web client's
+signed requests, open for that workspace only while it is shared with its own
+owner. A workspace with a machine of its own is served by that machine's
+doorway, and one this computer hosts with no machine (local Docker, Lima) by
+the doorway this app runs. A workspace with no machine of its own that runs
+elsewhere (a Modal sandbox) is reached from every computer of its account
+alike, so no computer's doorway serves it to the web.
+
+A machine's doorway signs its answers with a key of its own, and says the
+public half whenever it is told of its web access. The last one each said is
+kept here while the app runs (:meth:`MachineOperator.machine_doorway_answer_key_for`),
+for the workspace's record to name.
+
 A workspace whose machine a newer Imbue Studio set up has one this build leaves
 alone. Every method fails for it, with the sentence that tells the user to
 update (:data:`~imbue.minds.desktop_client.latchkey.machine_access.MACHINE_NEWER_FAILURE`):
@@ -56,36 +80,76 @@ at once and without a remote command when the machine is recorded as newer,
 and from the machine's own answer when it is not recorded yet.
 """
 
+import json
+import threading
 from collections.abc import Callable
 from collections.abc import Generator
 from contextlib import contextmanager
+from enum import auto
+from pathlib import Path
 from typing import Final
 
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.serialization import load_ssh_public_key
 from loguru import logger
 from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import PrivateAttr
+from pydantic import ValidationError
 
+from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.mutable_model import MutableModel
+from imbue.minds.desktop_client.host_access_material import HostAccessPaths
+from imbue.minds.desktop_client.host_access_material import LAYOUTS_WITH_A_MACHINE_OF_THEIR_OWN
+from imbue.minds.desktop_client.host_access_material import ed25519_public_key_line
+from imbue.minds.desktop_client.host_access_material import host_access_paths
+from imbue.minds.desktop_client.host_access_material import is_provider_hosted_on_this_computer
+from imbue.minds.desktop_client.host_access_material import read_per_host_client_public_key
+from imbue.minds.desktop_client.latchkey.local_doorway import SIGNED_LISTENER_NOT_SERVING_STATE
+from imbue.minds.desktop_client.latchkey.local_doorway import set_local_doorway_web_access
 from imbue.minds.desktop_client.latchkey.machine_access import MACHINE_EXCHANGE_FAILURES
 from imbue.minds.desktop_client.latchkey.machine_access import MACHINE_NEWER_FAILURE
 from imbue.minds.desktop_client.latchkey.machine_access import MachineAccess
 from imbue.minds.desktop_client.latchkey.machine_access import MachineRecordedAsNewerError
 from imbue.minds.desktop_client.latchkey.machine_access import MachineUnreachableError
+from imbue.minds.desktop_client.latchkey.machine_state import STUDIO_API_PERMISSION_PREFIXES
+from imbue.minds.desktop_client.latchkey.permission_overview import resolve_workspace_host_id
 from imbue.minds.desktop_client.ui_models import ErrorRemedy
 from imbue.minds.desktop_client.user_facing_failure import UserFacingFailure
+from imbue.minds.desktop_client.workspace_record_store import resolve_mngr_profile_dir
+from imbue.minds.errors import LocalDoorwayError
+from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
+from imbue.mngr_latchkey.computer_policy import has_taken_over_computer_policy
+from imbue.mngr_latchkey.computer_policy import take_over_computer_policy
 from imbue.mngr_latchkey.devices import DesktopDeviceId
 from imbue.mngr_latchkey.migrations.interface import PermissionsFormatNewerError
 from imbue.mngr_latchkey.migrations.interface import PermissionsMigrationContext
 from imbue.mngr_latchkey.remote.credentials import MachineCredentials
 from imbue.mngr_latchkey.remote.credentials import can_edit_host_policy_without_reading
+from imbue.mngr_latchkey.remote.credentials import is_host_policy_this_computers_own
+from imbue.mngr_latchkey.remote.credentials import operations_named_by_machine
 from imbue.mngr_latchkey.remote.credentials import read_host_desktop_egress_rules
 from imbue.mngr_latchkey.remote.credentials import read_host_permissions
+from imbue.mngr_latchkey.remote.doorway_owner import DOORWAY_OWNER_PATH_PREFIX
+from imbue.mngr_latchkey.remote.doorway_owner import DoorwayOwnerRequest
+from imbue.mngr_latchkey.remote.doorway_owner import DoorwayOwnerResponse
+from imbue.mngr_latchkey.remote.doorway_owner import SignedListenerStatus
+from imbue.mngr_latchkey.remote.doorway_owner import WEB_ACCESS_OPERATION
+from imbue.mngr_latchkey.remote.doorway_owner import send_doorway_owner_request
+from imbue.mngr_latchkey.remote.doorway_owner import set_web_access_by_operation
+from imbue.mngr_latchkey.remote.errors import DoorwayOperationNotServedError
+from imbue.mngr_latchkey.remote.errors import MachineHasNoDoorwayError
 from imbue.mngr_latchkey.remote.errors import MachineNewerError
 from imbue.mngr_latchkey.remote.errors import MachinePolicyChangedError
 from imbue.mngr_latchkey.remote.errors import MachineTransferError
 from imbue.mngr_latchkey.remote.errors import is_caused_by_newer_machine
+from imbue.mngr_latchkey.store import LatchkeyPermissionsConfig
 from imbue.mngr_latchkey.store import LatchkeyStoreError
+
+_SNAPSHOT_PATH: Final[str] = f"{DOORWAY_OWNER_PATH_PREFIX}snapshot"
+_GRANTS_BEFORE_SPLIT_MEMBER: Final[str] = "grants_before_split"
 
 # What a workspace whose permissions a newer Imbue Studio wrote is told: only a newer one can read them.
 PERMISSIONS_FORMAT_NEWER_FAILURE: Final[UserFacingFailure] = UserFacingFailure(
@@ -95,6 +159,18 @@ PERMISSIONS_FORMAT_NEWER_FAILURE: Final[UserFacingFailure] = UserFacingFailure(
     ),
     remedy=ErrorRemedy.UPDATE_APP,
 )
+
+
+class WebAccessOutcome(UpperCaseStrEnum):
+    """What came of telling the doorway that serves a workspace whether the workspace has web access."""
+
+    # The doorway took it.
+    APPLIED = auto()
+    # No doorway took it: none serves the workspace to the web, or the one that does serves no such operation.
+    NOT_OFFERED = auto()
+    # Nothing was sent: this computer's doorway serves the workspace, and the workspace's host has no client
+    # key of its own for its owner to sign requests with.
+    NO_OWNER_KEY = auto()
 
 
 class MachineOperationError(Exception):
@@ -154,6 +230,67 @@ def _explained_failure(cause: Exception) -> UserFacingFailure | None:
     return None
 
 
+def _operations_named_by_status(answer: DoorwayOwnerResponse) -> frozenset[str]:
+    """The operations a doorway's status names; none when the answer is not a status this build reads."""
+    if answer.status_code != 200:
+        return frozenset()
+    try:
+        status = json.loads(answer.body)
+    except ValueError as e:
+        logger.debug("A doorway's status is not JSON: {}", e)
+        return frozenset()
+    operations = status.get("operations") if isinstance(status, dict) else None
+    if not isinstance(operations, list):
+        return frozenset()
+    return frozenset(name for name in operations if isinstance(name, str))
+
+
+def _grants_before_split(answer: DoorwayOwnerResponse) -> LatchkeyPermissionsConfig | None:
+    """What a machine's snapshot says its policy held for the user's computers; None when it never held any.
+
+    Raises:
+        MachineOperationError: when the answer is not a snapshot this build reads.
+    """
+    # CLEANUP: delete this function, the name of the member it reads and the request for the snapshot that
+    # ``take_over_own_policy`` makes for it, in phase 14 of specs/web-desktop-consolidation/spec.md, which deletes
+    # the file a machine answers these grants from (``device_grants_before_split.json``). The takeover of the
+    # file this computer had stays.
+    if answer.status_code != 200:
+        raise MachineOperationError(f"The machine's snapshot answered HTTP {answer.status_code}.", None)
+    try:
+        snapshot = json.loads(answer.body)
+    except ValueError as e:
+        raise MachineOperationError(f"The machine's snapshot is not JSON: {e}", None) from e
+    fragment = snapshot.get(_GRANTS_BEFORE_SPLIT_MEMBER) if isinstance(snapshot, dict) else None
+    if fragment is None:
+        return None
+    try:
+        return LatchkeyPermissionsConfig.model_validate(fragment)
+    except ValidationError as e:
+        raise MachineOperationError(
+            f"The machine's snapshot holds grants from before they became each computer's own in a form this "
+            f"build does not read: {e}",
+            None,
+        ) from e
+
+
+def _answer_key_said_by(signed_listener: SignedListenerStatus | None) -> str | None:
+    """The key a doorway said it signs its answers with, as an ``ssh-ed25519`` line with no comment.
+
+    None when the doorway said none, or said something that is not an Ed25519 public key.
+    """
+    said = signed_listener.answer_key if signed_listener is not None else None
+    key_line = ed25519_public_key_line(said) if said is not None else None
+    if key_line is None:
+        return None
+    try:
+        public_key = load_ssh_public_key(key_line.encode("utf-8"))
+    except (ValueError, UnsupportedAlgorithm) as e:
+        logger.warning("A doorway named an answer key that is not an OpenSSH public key: {}", e)
+        return None
+    return key_line if isinstance(public_key, Ed25519PublicKey) else None
+
+
 def describe_machine_failure(error: MachineOperationError, sentence: str) -> UserFacingFailure:
     """The failure to show for ``error``: its own explanation when it has one, else ``sentence``."""
     return error.explained_failure or UserFacingFailure(message=sentence, remedy=None)
@@ -175,6 +312,99 @@ class MachineOperator(MutableModel):
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
     access: MachineAccess = Field(frozen=True, description="Opens the machine behind a remote workspace.")
+    local_owner_socket_path: Path | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "The owner side of the doorway this app runs on this computer, which serves every workspace with no "
+            "machine of its own. None when the app runs no doorway."
+        ),
+    )
+    mngr_host_dir: Path | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "The mngr host dir the providers keep each host's own client key under, which is the key the owner "
+            "of a workspace this computer's doorway serves signs requests with. None finds no such key."
+        ),
+    )
+
+    # Held while this computer's policy for a host is made its own, so two callers do not both write it.
+    _own_policy_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
+    # The hosts already said to have no client key of their own, so each is said once. Guarded by the lock.
+    _hosts_without_an_owner_key: set[HostId] = PrivateAttr(default_factory=set)
+    # The hosts already said to have no machine of their own and to run elsewhere, so each is said once.
+    # Guarded by the same lock.
+    _hosts_hosted_elsewhere: set[HostId] = PrivateAttr(default_factory=set)
+    _hosts_without_an_owner_key_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
+    # The hosts whose doorway took this app's word that their workspace has web access, and has been told
+    # nothing since. Guarded by the lock: a publish and the sync pass tell doorways from different threads.
+    _hosts_with_web_access_asserted: set[HostId] = PrivateAttr(default_factory=set)
+    # How many times each host's doorway has been told of its web access, by which a call that was sending
+    # sees that another told the doorway something meanwhile. Guarded by the same lock.
+    _web_access_told_count_by_host_id: dict[HostId, int] = PrivateAttr(default_factory=dict)
+    # How many calls are telling each host's doorway of its web access now. Guarded by the same lock.
+    _web_access_calls_under_way_by_host_id: dict[HostId, int] = PrivateAttr(default_factory=dict)
+    # The hosts whose doorway may hold its signed listener open on this app's word: an open may have reached
+    # it, and it has taken no close since that no other call overlapped. Guarded by the same lock.
+    _hosts_with_web_access_possibly_open: set[HostId] = PrivateAttr(default_factory=set)
+    # The key each machine's doorway said it signs its answers with, when it last answered a telling of its
+    # web access. Guarded by the same lock.
+    _machine_doorway_answer_key_by_host_id: dict[HostId, str] = PrivateAttr(default_factory=dict)
+    _hosts_with_web_access_asserted_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
+
+    def host_with_own_policy(self, workspace_agent_id: str) -> HostId | None:
+        """The workspace's host when its machine keeps a policy of its own, and None for every other workspace.
+
+        The file this computer keeps for such a host is this computer's own:
+        nothing in it is read from the machine or pushed to it. None as well
+        for a workspace with no machine of its own, and for one whose machine
+        this build leaves alone.
+
+        Raises:
+            MachineOperationError: when it is unknown whether the workspace
+                has a machine, or what is on record of the machine cannot be read.
+        """
+        # CLEANUP: answer every remote workspace's host in phase 14 of specs/web-desktop-consolidation/spec.md,
+        # once every machine keeps a policy of its own.
+        with self._reporting_exchange_failures(workspace_agent_id):
+            host_id = self.access.machine_host_for(workspace_agent_id)
+            if host_id is None or self.access.is_machine_recorded_as_newer(host_id):
+                return None
+            return (
+                host_id if is_host_policy_this_computers_own(self.access.latchkey.plugin_data_dir, host_id) else None
+            )
+
+    def take_over_own_policy(self, workspace_agent_id: str) -> None:
+        """Make the policy this computer keeps for the workspace's host its own, the first time it is asked to.
+
+        For a machine that keeps a policy of its own. The file here was a
+        copy of the machine's policy until the machine stopped taking one, and
+        the machine's snapshot answers what its policy held for the user's
+        computers before those grants became each computer's own. This
+        computer's part of both is kept, with the baseline and the host's
+        agents, and a record says so, so it happens once. Nothing for any
+        other workspace.
+
+        Raises:
+            MachineOperationError: when the machine's snapshot cannot be
+                read, or the file here cannot be written.
+        """
+        host_id = self.host_with_own_policy(workspace_agent_id)
+        data_dir = self.access.latchkey.plugin_data_dir
+        if host_id is None or has_taken_over_computer_policy(data_dir, host_id):
+            return
+        grants_before_split = _grants_before_split(
+            self.send_doorway_request(workspace_agent_id, DoorwayOwnerRequest(method="GET", path=_SNAPSHOT_PATH))
+        )
+        with self._own_policy_lock, self._reporting_exchange_failures(workspace_agent_id):
+            take_over_computer_policy(
+                data_dir,
+                host_id,
+                DesktopDeviceId(str(self.access.device_id)),
+                grants_before_split,
+                STUDIO_API_PERMISSION_PREFIXES,
+            )
 
     def refresh(self, workspace_agent_id: str) -> None:
         """Make this computer's copies of a workspace's machine say what the machine holds.
@@ -195,6 +425,350 @@ class MachineOperator(MutableModel):
         with self._machine(workspace_agent_id) as machine:
             if machine is not None:
                 machine.refresh(PermissionsMigrationContext(device_id=DesktopDeviceId(self.access.device_id)))
+
+    def read(self, workspace_agent_id: str) -> None:
+        """Make this computer's copies say what the workspace's machine holds, in whatever format it holds it.
+
+        What :meth:`refresh` does, without bringing an old policy up to date:
+        the copies are left as the machine stamps them. A policy in a format
+        newer than this build writes is kept beside this computer's copy and
+        not over it. For a caller that reports the format and refuses a write
+        on one it does not write.
+
+        Raises:
+            MachineOperationError: when the machine cannot be read.
+        """
+        # CLEANUP: drop this with the routes of ui_api_machine.py, in phase 14 of
+        # specs/web-desktop-consolidation/spec.md.
+        with self._machine(workspace_agent_id) as machine:
+            if machine is not None:
+                machine.refresh(None)
+
+    def read_unless_copies_are_current(self, workspace_agent_id: str) -> None:
+        """:meth:`read`, unless the copies here are still what the workspace's machine last answered for.
+
+        Raises:
+            MachineOperationError: when the machine has to be read and cannot be.
+        """
+        # CLEANUP: drop this with the routes of ui_api_machine.py, in phase 14 of
+        # specs/web-desktop-consolidation/spec.md.
+        if not self._is_policy_edit_possible_without_reading(workspace_agent_id):
+            self.read(workspace_agent_id)
+
+    def register_service(self, workspace_agent_id: str, service_name: str) -> None:
+        """Register a custom service on the workspace's machine, as its store here registers it.
+
+        Raises:
+            MachineOperationError: when the machine does not take it.
+        """
+        # CLEANUP: drop this with the routes of ui_api_machine.py, in phase 14 of
+        # specs/web-desktop-consolidation/spec.md.
+        with self._machine(workspace_agent_id) as machine:
+            if machine is not None:
+                machine.register_service(service_name)
+
+    def deregister_service(self, workspace_agent_id: str, service_name: str) -> None:
+        """Deregister a custom service from the workspace's machine; the caller drops it from the store here.
+
+        Raises:
+            MachineOperationError: when the machine does not take it.
+        """
+        # CLEANUP: drop this with the routes of ui_api_machine.py, in phase 14 of
+        # specs/web-desktop-consolidation/spec.md.
+        with self._machine(workspace_agent_id) as machine:
+            if machine is not None:
+                machine.deregister_service(service_name)
+
+    def read_doorway_operations(self, workspace_agent_id: str) -> frozenset[str]:
+        """The owner operations the doorway of the workspace's machine names.
+
+        None for a machine that runs no doorway, and for a workspace with no
+        machine of its own.
+
+        Raises:
+            MachineOperationError: when the machine cannot be asked.
+        """
+        with self._machine(workspace_agent_id) as machine:
+            if machine is None:
+                return frozenset()
+            try:
+                answer = send_doorway_owner_request(
+                    machine.host, DoorwayOwnerRequest(method="GET", path=f"{DOORWAY_OWNER_PATH_PREFIX}status")
+                )
+            except MachineHasNoDoorwayError as e:
+                logger.debug("The machine of workspace {} runs no doorway: {}", workspace_agent_id, e)
+                return frozenset()
+            return _operations_named_by_status(answer)
+
+    def send_doorway_request(self, workspace_agent_id: str, request: DoorwayOwnerRequest) -> DoorwayOwnerResponse:
+        """Send one request to the owner side of the doorway of the workspace's machine, and return its answer.
+
+        Raises:
+            MachineOperationError: when the workspace has no machine of its
+                own, or its machine or its doorway cannot be reached.
+        """
+        with self._machine(workspace_agent_id) as machine:
+            if machine is None:
+                raise MachineOperationError(
+                    f"Workspace {workspace_agent_id} has no machine of its own to send a request to.", None
+                )
+            return send_doorway_owner_request(machine.host, request)
+
+    def set_web_access(self, workspace_agent_id: str, is_open: bool) -> WebAccessOutcome:
+        """Tell the doorway that serves the workspace whether the workspace has web access.
+
+        A doorway's signed listener serves the owner's operations to the web
+        client, and is open for a workspace only while that workspace has web
+        access. The doorway of a workspace's own machine is told through its
+        operation, when the machine was last read to name it, and the key it
+        answers that it signs with is kept
+        (:meth:`machine_doorway_answer_key_for`). A workspace this computer
+        hosts with no machine of its own
+        (:meth:`is_hosted_on_this_computer`) is served by this computer's
+        doorway, which is told on its owner side, with the key the
+        workspace's owner signs requests with. Either doorway keeps what it
+        is told, so telling it twice changes nothing.
+
+        The outcome says so where no doorway takes the operation: a machine
+        that runs none or whose doorway does not serve it, or this computer
+        running none. An open is not sent for a host reached with a key its
+        whole provider shares, which is no key of the workspace's owner alone;
+        a close of such a host's web access is sent as any other.
+
+        Nor is an open sent for a workspace with no machine of its own that
+        this computer does not host: no doorway serves it to the web. The app
+        says so once in its log, and a close is sent as any other.
+
+        A host whose doorway took an open is remembered as asserted
+        (:meth:`is_web_access_asserted`) until its doorway is told anything
+        again: a close, and an open that fails or that no doorway takes, leave
+        the host to be asserted afresh. So does an open sent while another
+        call was telling the same doorway something, since which of the two
+        the doorway took last is not known.
+
+        A listener an open may have reached is possibly open
+        (:meth:`is_web_access_possibly_open`) from then on, whatever the
+        doorway is told afterwards, until it takes a close that no other call
+        overlaps: an open that fails later, or that no doorway takes, leaves
+        the listener an earlier open opened as it was.
+
+        Raises:
+            MachineOperationError: when the workspace is on no host this app
+                knows, or the doorway that takes the operation cannot be
+                reached or refuses it.
+        """
+        host_id = resolve_workspace_host_id(self.access.backend_resolver, workspace_agent_id)
+        if host_id is None:
+            return self._send_web_access(workspace_agent_id, is_open)
+        with self._hosts_with_web_access_asserted_lock:
+            self._hosts_with_web_access_asserted.discard(host_id)
+            told_count = self._web_access_told_count_by_host_id.get(host_id, 0) + 1
+            self._web_access_told_count_by_host_id[host_id] = told_count
+            calls_under_way = self._web_access_calls_under_way_by_host_id.get(host_id, 0)
+            self._web_access_calls_under_way_by_host_id[host_id] = calls_under_way + 1
+            is_only_call_at_start = calls_under_way == 0
+        # None for a call that raises, which may have reached the doorway all the same.
+        outcome: WebAccessOutcome | None = None
+        try:
+            outcome = self._send_web_access(workspace_agent_id, is_open)
+            return outcome
+        finally:
+            with self._hosts_with_web_access_asserted_lock:
+                self._web_access_calls_under_way_by_host_id[host_id] -= 1
+                # A call under way when this one began may be answered first and still be the one the doorway
+                # took last: each is a command of its own, and their answers come back in no fixed order.
+                is_only_call = is_only_call_at_start and self._web_access_told_count_by_host_id[host_id] == told_count
+                is_applied = outcome is WebAccessOutcome.APPLIED
+                if is_open and is_applied and is_only_call:
+                    self._hosts_with_web_access_asserted.add(host_id)
+                else:
+                    self._hosts_with_web_access_asserted.discard(host_id)
+                if is_open and (is_applied or outcome is None):
+                    self._hosts_with_web_access_possibly_open.add(host_id)
+                elif not is_open and is_applied and is_only_call:
+                    self._hosts_with_web_access_possibly_open.discard(host_id)
+                else:
+                    # An open nothing was sent for, and a close that was not taken alone, change nothing.
+                    pass
+
+    def is_web_access_asserted(self, host_id: HostId) -> bool:
+        """Whether the doorway that serves the host took this app's word that its workspace has web access, and has been told nothing since."""
+        with self._hosts_with_web_access_asserted_lock:
+            return host_id in self._hosts_with_web_access_asserted
+
+    def is_web_access_possibly_open(self, host_id: HostId) -> bool:
+        """Whether the doorway that serves the host may hold its signed listener open on this app's word.
+
+        It may from an open that the doorway took, or that failed and so may
+        have reached it, until the doorway takes a close that no other call
+        overlapped. A close told at once with another call does not end it:
+        the other may have been an open the doorway took last.
+        """
+        with self._hosts_with_web_access_asserted_lock:
+            return host_id in self._hosts_with_web_access_possibly_open
+
+    def machine_doorway_answer_key_for(self, workspace_agent_id: str) -> str | None:
+        """The key the doorway of the workspace's own machine said it signs its answers with, as an ``ssh-ed25519`` line with no comment.
+
+        A machine's doorway says it in each answer to a telling of its web
+        access (:meth:`set_web_access`), and what it said last is what is
+        answered. None until it has said one while the app runs, and for a
+        workspace on no host this app knows or with no machine of its own.
+        """
+        host_id = resolve_workspace_host_id(self.access.backend_resolver, workspace_agent_id)
+        if host_id is None:
+            return None
+        with self._hosts_with_web_access_asserted_lock:
+            return self._machine_doorway_answer_key_by_host_id.get(host_id)
+
+    def is_hosted_on_this_computer(self, workspace_agent_id: str) -> bool:
+        """Whether the workspace runs on this computer with no machine of its own: a local Docker container or a Lima VM.
+
+        This computer's doorway serves the web for such a workspace and for
+        no other. False as well for a workspace whose provider this app does
+        not know yet.
+        """
+        provider_name = self._provider_name_or_none(workspace_agent_id)
+        return provider_name is not None and is_provider_hosted_on_this_computer(provider_name)
+
+    def _provider_name_or_none(self, workspace_agent_id: str) -> str | None:
+        try:
+            agent_id = AgentId(workspace_agent_id)
+        except ValueError:
+            return None
+        info = self.access.backend_resolver.get_agent_display_info(agent_id)
+        return (info.provider_name or None) if info is not None else None
+
+    def _keep_machine_doorway_answer_key(self, host_id: HostId, signed_listener: SignedListenerStatus | None) -> None:
+        """Keep the key a machine's doorway said it signs with, or none when its answer named none that is one."""
+        answer_key = _answer_key_said_by(signed_listener)
+        with self._hosts_with_web_access_asserted_lock:
+            if answer_key is None:
+                self._machine_doorway_answer_key_by_host_id.pop(host_id, None)
+            else:
+                self._machine_doorway_answer_key_by_host_id[host_id] = answer_key
+
+    def _send_web_access(self, workspace_agent_id: str, is_open: bool) -> WebAccessOutcome:
+        """Send the doorway that serves the workspace whether the workspace has web access, and say what came of it.
+
+        Raises:
+            MachineOperationError: as :meth:`set_web_access` does.
+        """
+        with self._reporting_exchange_failures(workspace_agent_id):
+            machine_host_id = self.access.machine_host_for(workspace_agent_id)
+            is_named_by_machine = machine_host_id is not None and WEB_ACCESS_OPERATION in operations_named_by_machine(
+                self.access.latchkey.plugin_data_dir, machine_host_id
+            )
+        if machine_host_id is None:
+            return self._set_web_access_on_this_computer(workspace_agent_id, is_open)
+        if not is_named_by_machine:
+            logger.debug(
+                "The machine of workspace {} names no {} operation; its web access is left as it is",
+                workspace_agent_id,
+                WEB_ACCESS_OPERATION,
+            )
+            return WebAccessOutcome.NOT_OFFERED
+        with self._machine(workspace_agent_id) as machine:
+            if machine is None:
+                return WebAccessOutcome.NOT_OFFERED
+            try:
+                signed_listener = set_web_access_by_operation(machine.host, machine.host_id, is_open)
+            except (MachineHasNoDoorwayError, DoorwayOperationNotServedError) as e:
+                logger.debug(
+                    "The machine of workspace {} does not serve the {} operation: {}",
+                    workspace_agent_id,
+                    WEB_ACCESS_OPERATION,
+                    e,
+                )
+                return WebAccessOutcome.NOT_OFFERED
+        self._keep_machine_doorway_answer_key(machine_host_id, signed_listener)
+        if is_open and signed_listener is not None and signed_listener.state == SIGNED_LISTENER_NOT_SERVING_STATE:
+            # The machine keeps what it was told and goes on trying, so the open stands. Until its listener
+            # serves, the web reaches nothing there, and nothing else on this computer says why.
+            logger.warning(
+                "The machine of workspace {} took its web access, and its signed listener is not serving: {}",
+                workspace_agent_id,
+                signed_listener.reason or "no reason given",
+            )
+        else:
+            logger.debug(
+                "Told the machine of workspace {} that its web access is {}; its signed listener is {}",
+                workspace_agent_id,
+                "open" if is_open else "closed",
+                "not described" if signed_listener is None else signed_listener.reason or signed_listener.state,
+            )
+        return WebAccessOutcome.APPLIED
+
+    def _set_web_access_on_this_computer(self, workspace_agent_id: str, is_open: bool) -> WebAccessOutcome:
+        """Tell this computer's doorway whether a workspace with no machine of its own has web access.
+
+        An open is sent only for a workspace this computer hosts.
+
+        Raises:
+            MachineOperationError: when the workspace is on no host this app
+                knows, or the doorway cannot be asked or refuses.
+        """
+        host_id = resolve_workspace_host_id(self.access.backend_resolver, workspace_agent_id)
+        if host_id is None:
+            raise MachineOperationError(f"Workspace {workspace_agent_id} is on no host this app knows yet.", None)
+        access_paths = self._host_access_paths_on_this_computer(workspace_agent_id, host_id)
+        if (
+            self.local_owner_socket_path is None
+            or access_paths is None
+            or access_paths.layout in LAYOUTS_WITH_A_MACHINE_OF_THEIR_OWN
+        ):
+            # This computer runs no doorway, or the host is one whose provider gives it a machine of its own
+            # that no pass from here has set up yet: neither is served by a doorway of this computer.
+            return WebAccessOutcome.NOT_OFFERED
+        owner_public_keys: tuple[str, ...] = ()
+        if is_open:
+            if not self.is_hosted_on_this_computer(workspace_agent_id):
+                self._say_once_that_host_is_hosted_elsewhere(workspace_agent_id, host_id)
+                return WebAccessOutcome.NOT_OFFERED
+            owner_public_key = read_per_host_client_public_key(access_paths)
+            if owner_public_key is None:
+                self._say_once_that_host_has_no_owner_key(workspace_agent_id, host_id)
+                return WebAccessOutcome.NO_OWNER_KEY
+            owner_public_keys = (owner_public_key,)
+        try:
+            is_served = set_local_doorway_web_access(self.local_owner_socket_path, host_id, is_open, owner_public_keys)
+        except LocalDoorwayError as e:
+            raise MachineOperationError(str(e), None) from e
+        return WebAccessOutcome.APPLIED if is_served else WebAccessOutcome.NOT_OFFERED
+
+    def _host_access_paths_on_this_computer(self, workspace_agent_id: str, host_id: HostId) -> HostAccessPaths | None:
+        """Where the host's own key material is kept here, or None when its provider or the mngr profile is not known."""
+        provider_name = self._provider_name_or_none(workspace_agent_id)
+        if provider_name is None or self.mngr_host_dir is None:
+            return None
+        profile_dir = resolve_mngr_profile_dir(self.mngr_host_dir)
+        if profile_dir is None:
+            return None
+        return host_access_paths(profile_dir, provider_name, host_id)
+
+    def _say_once_that_host_is_hosted_elsewhere(self, workspace_agent_id: str, host_id: HostId) -> None:
+        with self._hosts_without_an_owner_key_lock:
+            if host_id in self._hosts_hosted_elsewhere:
+                return
+            self._hosts_hosted_elsewhere.add(host_id)
+        logger.info(
+            "Left workspace {} without web access to this computer's doorway: its host {} has no machine of "
+            "its own and does not run on this computer, so no computer's doorway serves it to the web",
+            workspace_agent_id,
+            host_id,
+        )
+
+    def _say_once_that_host_has_no_owner_key(self, workspace_agent_id: str, host_id: HostId) -> None:
+        with self._hosts_without_an_owner_key_lock:
+            if host_id in self._hosts_without_an_owner_key:
+                return
+            self._hosts_without_an_owner_key.add(host_id)
+        logger.info(
+            "Left workspace {} without web access to this computer's doorway: its host {} has no Ed25519 "
+            "client key of its own, so nothing its owner alone could sign requests with",
+            workspace_agent_id,
+            host_id,
+        )
 
     def connect_service(self, workspace_agent_id: str, service_name: str, account: str) -> None:
         """Hand an account just connected here to the workspace's machine.
@@ -228,58 +802,11 @@ class MachineOperator(MutableModel):
         Raises:
             MachineOperationError: when the machine does not take it.
         """
+        # CLEANUP: drop this with the routes of ui_api_machine.py, in phase 14 of
+        # specs/web-desktop-consolidation/spec.md.
         with self._machine(workspace_agent_id) as machine:
             if machine is not None:
                 machine.disconnect_account(service_name, account, is_service_deregistered)
-
-    def connect_service_with_permissions(self, workspace_agent_id: str, service_name: str, account: str) -> None:
-        """Carry a granted account and the policy that grants it as one change.
-
-        Both halves of what the agent may now do travel together, applied
-        credential-first on the machine and failed together, so the grant costs
-        one round trip rather than two -- and neither half can land without the
-        other.
-
-        Raises:
-            MachineOperationError: when the policy cannot be read here, or the
-                machine does not take the pair.
-        """
-        with self._machine(workspace_agent_id) as machine:
-            if machine is None:
-                return
-            permissions_json = self._host_permissions(machine.host_id)
-            if permissions_json is None:
-                machine.connect_service(service_name, account)
-            else:
-                machine.connect_service_with_permissions(service_name, account, permissions_json)
-
-    def connect_service_with_permissions_and_desktop_egress_rules(
-        self, workspace_agent_id: str, service_name: str, account: str
-    ) -> None:
-        """Carry a granted account, the policy that grants it and the desktop egress rules as one change.
-
-        What a grant that also changes the service's route asks for, once both
-        copies have been edited here: one round trip instead of
-        :meth:`connect_service_with_permissions` and then
-        :meth:`push_permissions_and_desktop_egress_rules`, and nothing of the
-        grant or the route lands without the rest.
-
-        Raises:
-            MachineOperationError: when a snapshot cannot be read, when there
-                is no copy of the policy or of the rules to push, or when the
-                machine does not take the change.
-        """
-        with self._machine(workspace_agent_id) as machine:
-            if machine is None:
-                return
-            permissions_json = self._host_permissions(machine.host_id)
-            if permissions_json is None:
-                raise MachineOperationError(
-                    f"This computer has no copy of the permissions of host {machine.host_id}.", None
-                )
-            machine.connect_service_with_permissions_and_desktop_egress_rules(
-                service_name, account, permissions_json, self._host_desktop_egress_rules(machine.host_id)
-            )
 
     def push_permissions(self, workspace_agent_id: str) -> None:
         """Make this computer's copy of a workspace's policy the one its machine enforces.

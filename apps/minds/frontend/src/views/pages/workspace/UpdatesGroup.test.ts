@@ -5,10 +5,17 @@ import {
   getAppContext,
   registerAppContext,
 } from "../../../app-context";
-import type { UiWorkspaceUpdate } from "../../../channel/messages";
+import type { PlatformAdapter } from "../../../platform/adapter";
+import type { UiWorkspaceUpdate } from "../../../platform/feed/messages";
+import { machineUpdateRun } from "../../../platform/machine/fixtures.testing";
+import { machineUpdateRow } from "../../../platform/workspace/machineUpdate.testing";
+import type { MachineUpdateRow } from "../../../platform/workspace/machineUpdateRow";
+import type { GettingCurrent } from "../../../platform/workspace/routes";
+import { updateStateDocument } from "../../../platform/workspace/updateState.testing";
 import { AutoUpdatePromptModel } from "../../../models/autoUpdatePrompt";
 import { createEmptyStores } from "../../../models/boot";
 import { recoveryRoute } from "../../../models/create";
+import { UpdatesStore } from "../../../models/updates";
 import { ShellState } from "../../shell/shell-state";
 import type { AnyVnode } from "../../../testing";
 import {
@@ -19,7 +26,9 @@ import {
   classesOf,
   collectVnodes,
   errorMarks,
+  forwardedResponse,
   jsonResponse,
+  platformOverFetch,
   publishWorkspaceLiveness,
   renderDeep,
   scheduleWindowAtLocalHour,
@@ -61,6 +70,26 @@ interface HarnessOptions {
   promptDecision?: "accepted" | "declined" | null;
   /** Draw before the first updates frame has arrived. */
   isBeforeFirstFrame?: boolean;
+  /** How the platform's client gets current; the desktop's own way, when not given. */
+  gettingCurrent?: GettingCurrent;
+}
+
+/** `platform` as one whose client gets current by `gettingCurrent`, and everything else as it was. */
+function gettingCurrentBy(
+  platform: PlatformAdapter,
+  gettingCurrent: GettingCurrent,
+): PlatformAdapter {
+  const updates: PlatformAdapter["workspace"]["updates"] = Object.create(
+    platform.workspace.updates,
+    { gettingCurrent: { value: gettingCurrent } },
+  );
+  const workspace: PlatformAdapter["workspace"] = Object.create(
+    platform.workspace,
+    { updates: { value: updates } },
+  );
+  return Object.create(platform, {
+    workspace: { value: workspace },
+  }) as PlatformAdapter;
 }
 
 async function harness(options: HarnessOptions = {}): Promise<Harness> {
@@ -83,11 +112,20 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
   };
   vi.stubGlobal("fetch", fetchImpl);
   const prompt = new AutoUpdatePromptModel(
-    fetchImpl as typeof fetch,
+    platformOverFetch(fetchImpl as typeof fetch),
     () => Promise.resolve(false),
     () => undefined,
   );
-  const shell = new ShellState(createEmptyStores(), undefined, prompt);
+  const stores = createEmptyStores();
+  if (options.gettingCurrent !== undefined)
+    stores.updates = new UpdatesStore(
+      (agentId) => stores.workspaces.entryByAnyId(agentId)?.liveness ?? "",
+      gettingCurrentBy(
+        platformOverFetch(fetchImpl as typeof fetch),
+        options.gettingCurrent,
+      ),
+    );
+  const shell = new ShellState(stores, undefined, prompt);
   registerAppContext({ stores: shell.stores, shell });
   if (!(options.isBeforeFirstFrame ?? false))
     applyUpdates(
@@ -117,6 +155,7 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
         vnode,
         drawn,
       );
+    else (instance.oninit as (v: m.Vnode) => void).call(instance, vnode);
     drawn = vnode;
     return renderDeep(
       (instance.view as unknown as (v: m.Vnode) => m.Children).call(
@@ -271,6 +310,303 @@ describe("the Updates tab's kernel card", () => {
 
       expect(primaryLabels(byId(draw(BACKED), "ws-kernel-card"))).toEqual(["Restart Imbue Studio"]);
     });
+  });
+});
+
+/** The machine's part of a row for a machine on 0.2.0 that is offered 0.3.0. */
+function machineOffered(overrides: Partial<MachineUpdateRow> = {}): MachineUpdateRow {
+  return machineUpdateRow({ candidate_version: "0.3.0", is_update_available: true, ...overrides });
+}
+
+describe("the Updates tab's machine software card", () => {
+  const CURRENT: UiWorkspaceUpdate = { ...OUT_OF_DATE, availability: "UP_TO_DATE", is_backup_configured: true };
+  const cardOf = (node: unknown): AnyVnode | undefined => byId(node, "ws-machine-card");
+  /** The labels of every pressable button of the card, in the order drawn. */
+  const buttonLabels = (node: unknown): string[] =>
+    collectVnodes(cardOf(node))
+      .filter((vnode) => vnode.tag === "button" && typeof attrsOf(vnode).onclick === "function")
+      .map((vnode) => allText(vnode.children).trim());
+
+  it("is not drawn for a workspace whose machine does not update itself", async () => {
+    const { draw } = await harness();
+
+    expect(cardOf(draw(BACKED))).toBeUndefined();
+    republish({ [BACKED]: { ...CURRENT, machine: null } });
+    expect(cardOf(draw(BACKED))).toBeUndefined();
+  });
+
+  it("is drawn under the workspace's own update, with the version on offer and what taking it interrupts", async () => {
+    const { draw } = await harness();
+    republish({ [BACKED]: { ...CURRENT, machine: machineOffered() } });
+
+    const view = draw(BACKED);
+    const card = cardOf(view) as AnyVnode;
+
+    expect(attrsOf(card)["data-state"]).toBe("available");
+    expect(allText(byId(card, "ws-machine-title"))).toBe("Machine software");
+    expect(allText(byId(card, "ws-machine-line"))).toBe(
+      "Version 0.3.0 is available. This workspace's machine runs version 0.2.0.",
+    );
+    expect(allText(byId(card, "ws-machine-note"))).toBe(
+      "Requests this workspace's agents are sending to connected services are interrupted for a few seconds while " +
+        "it updates.",
+    );
+    expect(primaryLabels(card)).toEqual(["Update"]);
+    // After the workspace's own status, and before its automatic updates.
+    const ids = collectVnodes(view).map((vnode) => attrsOf(vnode).id);
+    expect(ids.indexOf("update-status")).toBeLessThan(ids.indexOf("ws-machine-card"));
+    expect(allText(view).indexOf("Machine software")).toBeLessThan(allText(view).indexOf("Automatic updates"));
+  });
+
+  it("is offered beside the workspace's own update, which it does not wait for", async () => {
+    const { draw } = await harness();
+    republish({ [BACKED]: { ...OUT_OF_DATE, is_backup_configured: true, machine: machineOffered() } });
+
+    const view = draw(BACKED);
+
+    expect(statusOf(view)["data-situation"]).toBe("offered");
+    expect(primaryLabels(cardOf(view))).toEqual(["Update"]);
+  });
+
+  it("starts the update to the version it showed, and spins until the machine has answered", async () => {
+    const { draw, shell } = await harness();
+    republish({ [BACKED]: { ...CURRENT, machine: machineOffered() } });
+    let answer: () => void = () => undefined;
+    const start = vi.spyOn(shell.stores.updates, "startMachineUpdate").mockReturnValue(
+      new Promise((resolve) => {
+        answer = () => resolve(null);
+      }),
+    );
+
+    press(cardOf(draw(BACKED)), "Update");
+
+    expect(start).toHaveBeenCalledWith(BACKED, "0.3.0");
+    expect(buttonLabels(draw(BACKED))).toEqual([""]);
+    expect(attrsOf(byId(draw(BACKED), "ws-machine-update") as AnyVnode).disabled).toBe(true);
+    answer();
+    await settleAll();
+    expect(buttonLabels(draw(BACKED))).toEqual(["Update"]);
+    expect(byId(draw(BACKED), "ws-machine-error")).toBeUndefined();
+  });
+
+  it("says in the card why a start was refused, and takes that away with the next press", async () => {
+    const { draw, shell } = await harness();
+    republish({ [BACKED]: { ...CURRENT, machine: machineOffered() } });
+    const refusal = {
+      error: { message: "This workspace's machine is already installing another version of its software.", details: "" },
+      remedy: null,
+      isReportable: false,
+      code: "UPDATE_IN_PROGRESS",
+    };
+    const start = vi.spyOn(shell.stores.updates, "startMachineUpdate").mockResolvedValueOnce(refusal).mockResolvedValue(null);
+
+    press(cardOf(draw(BACKED)), "Update");
+    await settleAll();
+
+    expect(allText(byId(draw(BACKED), "ws-machine-error"))).toContain("already installing another version");
+    press(cardOf(draw(BACKED)), "Update");
+    await settleAll();
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(byId(draw(BACKED), "ws-machine-error")).toBeUndefined();
+  });
+
+  it("draws what a run is doing with nothing to press", async () => {
+    const { draw } = await harness();
+    const running = machineOffered({
+      activity: "INSTALLING",
+      last_run: machineUpdateRun({ finished_at: null, outcome: null }),
+    });
+    republish({ [BACKED]: { ...CURRENT, machine: running } });
+
+    const card = cardOf(draw(BACKED)) as AnyVnode;
+
+    expect(attrsOf(card)["data-state"]).toBe("running");
+    expect(allText(byId(card, "ws-machine-line"))).toContain("Installing version 0.3.0.");
+    expect(buttonLabels(draw(BACKED))).toEqual([]);
+    expect(byId(card, "ws-machine-note")).toBeUndefined();
+  });
+
+  it("shows what the run printed behind See details, for a machine that went back", async () => {
+    const { draw } = await harness();
+    const wentBack = machineOffered({
+      last_run: machineUpdateRun({
+        outcome: "ROLLED_BACK",
+        reason: "NOT_SERVING_AFTER_INSTALL",
+        log_tail: "Setting up the new version ...\nIt did not answer.",
+      }),
+    });
+    republish({ [BACKED]: { ...CURRENT, machine: wentBack } });
+
+    const closed = draw(BACKED);
+    expect(attrsOf(cardOf(closed) as AnyVnode)["data-state"]).toBe("went-back");
+    expect(allText(cardOf(closed))).toContain("went back to version 0.2.0");
+    expect(allText(cardOf(closed))).not.toContain("It did not answer.");
+    expect(buttonLabels(closed)).toEqual(["See details", "Try again", "Dismiss"]);
+
+    pressId(closed, "ws-machine-details");
+
+    expect(allText(cardOf(draw(BACKED)))).toContain("It did not answer.");
+  });
+
+  it("tries the update again from a machine that went back, and puts its notice away", async () => {
+    const { draw, shell } = await harness();
+    const wentBack = machineOffered({ last_run: machineUpdateRun({ outcome: "ROLLED_BACK", reason: null }) });
+    republish({ [BACKED]: { ...CURRENT, machine: wentBack } });
+    const start = vi.spyOn(shell.stores.updates, "startMachineUpdate").mockResolvedValue(null);
+    const dismiss = vi.spyOn(shell.stores.updates, "dismissMachineUpdateNotice").mockImplementation(() => undefined);
+
+    press(cardOf(draw(BACKED)), "Try again");
+    await settleAll();
+    press(cardOf(draw(BACKED)), "Dismiss");
+
+    expect(start).toHaveBeenCalledWith(BACKED, "0.3.0");
+    expect(dismiss).toHaveBeenCalledWith(BACKED);
+  });
+
+  it("asks the machine to check again, and says why it could not be asked", async () => {
+    const { draw, shell } = await harness();
+    const upToDate = machineOffered({ candidate_version: "0.2.0", is_update_available: false });
+    republish({ [BACKED]: { ...CURRENT, machine: upToDate } });
+    const check = vi.spyOn(shell.stores.updates, "checkMachineUpdate").mockResolvedValue({
+      error: { message: "Couldn't reach this workspace's machine. Make sure it's running, then try again.", details: "" },
+      remedy: null,
+      isReportable: false,
+      code: "UPSTREAM_UNREACHABLE",
+    });
+
+    expect(allText(byId(draw(BACKED), "ws-machine-line"))).toContain("is up to date, on version 0.2.0.");
+    press(cardOf(draw(BACKED)), "Check again");
+    await settleAll();
+
+    expect(check).toHaveBeenCalledWith(BACKED);
+    expect(allText(byId(draw(BACKED), "ws-machine-error"))).toContain("Couldn't reach this workspace's machine.");
+  });
+
+  it("keeps each machine's press and its refusal to that machine's card", async () => {
+    const { draw, shell } = await harness();
+    republish({
+      [BACKED]: { ...CURRENT, machine: machineOffered() },
+      [UNBACKED]: { ...CURRENT, machine: machineOffered() },
+    });
+    vi.spyOn(shell.stores.updates, "startMachineUpdate").mockResolvedValue({
+      error: { message: "It was refused.", details: "" },
+      remedy: null,
+      isReportable: false,
+      code: "UPDATE_IN_PROGRESS",
+    });
+
+    press(cardOf(draw(BACKED)), "Update");
+    await settleAll();
+
+    expect(byId(draw(BACKED), "ws-machine-error")).toBeDefined();
+    expect(byId(draw(UNBACKED), "ws-machine-error")).toBeUndefined();
+  });
+
+  it("says a machine that cannot be reached needs its workspace running, and offers no restart where a computer reaches it", async () => {
+    const { draw } = await harness();
+    republish({ [BACKED]: { ...CURRENT, machine: machineOffered({ reach: "LOST_DURING_RUN" }) } });
+    // A stopped workspace shows nothing of its own update, and its machine's card still says why.
+    publishWorkspaceLiveness(BACKED, "STOPPED");
+
+    const view = draw(BACKED);
+
+    expect(statusOf(view)["data-situation"]).toBe("stopped");
+    expect(attrsOf(cardOf(view) as AnyVnode)["data-state"]).toBe("unreachable");
+    expect(allText(byId(view, "ws-machine-line"))).toBe(
+      "This workspace's machine hasn't answered since the update of its software began. The workspace has to be running.",
+    );
+    expect(buttonLabels(view)).toEqual([]);
+  });
+
+  it("is not drawn on a workspace this build is too old for, where nothing is offered", async () => {
+    const { draw } = await harness();
+    republish({
+      [BACKED]: {
+        availability: "UNKNOWN",
+        unknown_reason: "NEWER_WORKSPACE",
+        current_version: "",
+        supported_version: "minds-v0.4.1",
+        activity: "IDLE",
+        machine: machineOffered(),
+      },
+    });
+
+    expect(cardOf(draw(BACKED))).toBeUndefined();
+  });
+
+  it("tells the store each time the tab is opened on a workspace, and not with each redraw", async () => {
+    const { draw, shell } = await harness();
+    const opened = vi.spyOn(shell.stores.updates, "noteUpdatesTabOpened");
+
+    draw(BACKED);
+    draw(BACKED);
+    draw(UNBACKED);
+    draw(UNBACKED);
+
+    expect(opened.mock.calls).toEqual([[BACKED], [UNBACKED]]);
+  });
+});
+
+describe("the Updates tab of a workspace too new for this build", () => {
+  function autoUpdateChoices(node: unknown): AnyVnode[] {
+    return collectVnodes(node).filter(
+      (vnode) => attrsOf(vnode)["data-auto-update-choice"] !== undefined,
+    );
+  }
+
+  it("offers no automatic updates choice, where any other workspace's tab does", async () => {
+    const { draw } = await harness({});
+    expect(autoUpdateChoices(draw(BACKED))).not.toHaveLength(0);
+
+    republish({
+      [BACKED]: {
+        availability: "UNKNOWN",
+        unknown_reason: "NEWER_WORKSPACE",
+        current_version: "",
+        supported_version: "minds-v0.4.1",
+        activity: "IDLE",
+      },
+    });
+
+    const tab = draw(BACKED);
+    expect(autoUpdateChoices(tab)).toHaveLength(0);
+    expect(allText(tab)).not.toContain("Automatic updates");
+  });
+
+  it("offers no release channel, though its row still names the one it followed", async () => {
+    const { draw } = await harness({});
+    republish({ [BACKED]: { ...OUT_OF_DATE, release_channel: "beta" } });
+    expect(byId(draw(BACKED), "ws-release-channel-section")).toBeDefined();
+
+    republish({
+      [BACKED]: {
+        availability: "UNKNOWN",
+        unknown_reason: "NEWER_WORKSPACE",
+        current_version: "",
+        supported_version: "minds-v0.4.1",
+        activity: "IDLE",
+        release_channel: "beta",
+      },
+    });
+
+    expect(byId(draw(BACKED), "ws-release-channel-section")).toBeUndefined();
+  });
+
+  it("says to reload the page where that is how this platform's client gets current", async () => {
+    const { draw } = await harness({ gettingCurrent: "RELOAD_PAGE" });
+    republish({
+      [BACKED]: {
+        availability: "UNKNOWN",
+        unknown_reason: "NEWER_WORKSPACE",
+        current_version: "",
+        supported_version: "",
+        activity: "IDLE",
+      },
+    });
+
+    expect(allText(byId(draw(BACKED), "update-status-line"))).toBe(
+      "This workspace is on a newer version than this copy of Imbue Studio can work with. Reload this page, then try again.",
+    );
   });
 });
 
@@ -935,6 +1271,7 @@ describe("the Updates tab under auto-update", () => {
     ...OUT_OF_DATE,
     is_backup_configured: true,
     is_workspace_readable: true,
+    will_self_arm: true,
   };
 
   it("offers a schedule auto-update armed a skip, not a cancel, and asks before skipping", async () => {
@@ -1034,6 +1371,25 @@ describe("the Updates tab under auto-update", () => {
       "v0.4.1 is ready for this workspace. Studio will schedule it for the next window, or schedule or update it yourself.",
     );
     expect(pressableWithLabel(tab, "Schedule update")).toBeDefined();
+  });
+
+  it("does not say Studio will schedule a machine a patch behind that nothing arms", async () => {
+    const { draw } = await harness({ isAutoUpdateEnabled: true });
+    republish(
+      {
+        [BACKED]: {
+          ...readable,
+          availability: "PATCH_AVAILABLE",
+          current_version: "minds-v0.4.0",
+          will_self_arm: false,
+        },
+      },
+      true,
+    );
+
+    expect(allText(byId(draw(BACKED), "update-status-line"))).toBe(
+      "v0.4.1 is ready for this workspace. Schedule it for the update window, or update now.",
+    );
   });
 
   it("offers no schedule for a machine the user scheduled to the supported version by name", async () => {
@@ -1251,6 +1607,16 @@ describe("the Updates tab of a stopped workspace", () => {
     expect(allText(tab)).not.toContain("v0.3.9");
     expect(byId(tab, "update-override")).toBeUndefined();
     expect(byId(tab, "ws-auto-update-choices")).toBeDefined();
+  });
+
+  it("still shows the release channel it follows", async () => {
+    const { draw } = await harness();
+    republish({ [BACKED]: { ...OUT_OF_DATE, release_channel: "beta" } });
+    publishWorkspaceLiveness(BACKED, "STOPPED");
+
+    const tab = draw(BACKED);
+    expect(allText(byId(tab, "update-status-title"))).toBe("Workspace stopped");
+    expect(attrsOf(byId(tab, "ws-release-channel") as AnyVnode).value).toBe("beta");
   });
 });
 
@@ -1504,6 +1870,325 @@ describe("the Updates tab's automatic updates", () => {
       window_start_hour: null,
       window_end_hour: null,
     });
+  });
+
+  describe("for a workspace that holds its own update settings", () => {
+    const HOLDING = "agent-" + "c".repeat(8);
+    const SHELL_OF_HOLDING = `/ui/api/passthrough/workspace/${HOLDING}/system_interface`;
+    const SETTINGS_URL = `${SHELL_OF_HOLDING}/api/workspace/update/settings`;
+    const ACCOUNT_SETTINGS = {
+      channel: "stable",
+      feed_base_url: "https://updates.example.com",
+      is_auto_update_enabled: false,
+      window_start_hour: 2,
+      window_end_hour: 5,
+    };
+
+    /** The tab of a workspace on `templateRef` that serves its update
+     * routes and holds `own` of its own, with every write of its settings
+     * kept as the workspace would keep it. */
+    async function holding(
+      own: Record<string, unknown> = {},
+      templateRef = "minds-v0.3.9",
+    ) {
+      let failingWriteCount = 0;
+      let stored: Record<string, unknown> = {
+        ...ACCOUNT_SETTINGS,
+        is_auto_update_enabled_here: null,
+        window_start_hour_here: null,
+        window_end_hour_here: null,
+        ...own,
+      };
+      let asOf = 1_800_000_000;
+      /** The workspace's account of its updates. As its dispatcher decides
+       * it, the workspace arms its own update where auto-update is on for it. */
+      const state = () => {
+        asOf += 1;
+        return updateStateDocument({
+          as_of: asOf,
+          installed_version: templateRef,
+          settings: stored,
+          // As the route does: the version the workspace kept is the stable
+          // channel's, and is answered for no other.
+          ...(stored["channel"] === "stable" ? {} : { channel_version: null }),
+          will_self_arm:
+            (stored.is_auto_update_enabled_here ??
+              stored.is_auto_update_enabled) === true,
+        });
+      };
+      const built = await harness({
+        promptDecision: "declined",
+        respond: (url) => {
+          if (url === `/ui/api/workspaces/${HOLDING}/held-settings`)
+            return Promise.resolve(
+              jsonResponse({
+                ...ACCOUNT_SETTINGS,
+                profile_snapshot: { snapshot_format: 1 },
+                own_auto_update: null,
+                own_window_start_hour: null,
+                own_window_end_hour: null,
+              }),
+            );
+          if (!url.startsWith(SHELL_OF_HOLDING))
+            return Promise.resolve(jsonResponse({}));
+          const route = url.slice(SHELL_OF_HOLDING.length).split("?")[0];
+          if (route === "/api/workspace/status")
+            return Promise.resolve(
+              forwardedResponse({
+                schema: 1,
+                template_ref: templateRef,
+                operations: ["update.read", "update.settings.write"],
+              }),
+            );
+          if (route === "/api/workspace/update/settings") {
+            if (failingWriteCount > 0) {
+              failingWriteCount -= 1;
+              return Promise.resolve(
+                forwardedResponse(
+                  { detail: "No space left on device", code: "WRITE_FAILED" },
+                  500,
+                ),
+              );
+            }
+            stored = { ...stored, ...(built.bodies[url] as object) };
+            return Promise.resolve(forwardedResponse({ state: state() }));
+          }
+          return Promise.resolve(forwardedResponse(state()));
+        },
+      });
+      const facts = (byWorkspace: Record<string, { row_state: null }>) =>
+        built.shell.stores.updates.applyUpdateFactsMessage({
+          type: "workspace_update_facts",
+          facts: byWorkspace,
+          update_window: "2:00 AM-5:00 AM",
+          update_window_start_hour: 2,
+          update_window_end_hour: 5,
+          is_auto_update_enabled: false,
+        });
+      facts({ [HOLDING]: { row_state: null } });
+      await settleAll();
+      return {
+        ...built,
+        written: () => built.bodies[SETTINGS_URL],
+        /** Have the workspace fail the next write of its update settings. */
+        failNextWrite: () => {
+          failingWriteCount += 1;
+        },
+        // The window's adapter outlives the test: the workspace is let go of.
+        letGo: () => facts({}),
+      };
+    }
+
+    it("offers the custom window, and writes the workspace's own answer and hours for it", async () => {
+      const { draw, written, letGo } = await holding();
+      try {
+        expect(allText(byId(draw(HOLDING), "ws-auto-update-choices"))).toContain(
+          "Custom window",
+        );
+
+        choose(draw(HOLDING), "custom_window");
+        await settleAll();
+
+        // A custom window starts from Studio's.
+        expect(written()).toEqual({
+          ...ACCOUNT_SETTINGS,
+          is_auto_update_enabled_here: true,
+          window_start_hour_here: 2,
+          window_end_hour_here: 5,
+        });
+        // The row is read again, and the picker shows what the workspace holds.
+        expect(
+          attrsOf(byId(draw(HOLDING), "update-window-start-workspace") as AnyVnode)
+            .value,
+        ).toBe("2");
+      } finally {
+        letGo();
+      }
+    });
+
+    it("writes a workspace updated by hand as its own answer of off, with no hours of its own", async () => {
+      const { draw, written, letGo } = await holding({
+        is_auto_update_enabled_here: true,
+        window_start_hour_here: 21,
+        window_end_hour_here: 23,
+      });
+      try {
+        expect(
+          attrsOf(byId(draw(HOLDING), "update-window-start-workspace") as AnyVnode)
+            .value,
+        ).toBe("21");
+
+        choose(draw(HOLDING), "manual");
+        await settleAll();
+
+        expect(written()).toEqual({
+          ...ACCOUNT_SETTINGS,
+          is_auto_update_enabled_here: false,
+          window_start_hour_here: null,
+          window_end_hour_here: null,
+        });
+      } finally {
+        letGo();
+      }
+    });
+
+    it("says Studio will schedule its update when it is a patch behind, which it arms itself for", async () => {
+      const { draw, letGo } = await holding(
+        { is_auto_update_enabled: true },
+        "minds-v0.4.0",
+      );
+      try {
+        expect(allText(byId(draw(HOLDING), "update-status-line"))).toBe(
+          "v0.4.1 is ready for this workspace. Studio will schedule it for the next window, or schedule or update it yourself.",
+        );
+      } finally {
+        letGo();
+      }
+    });
+
+    /** The channel the tab's select shows as chosen. */
+    function channelShown(node: unknown): unknown {
+      return attrsOf(byId(node, "ws-release-channel") as AnyVnode).value;
+    }
+
+    function chooseChannel(node: unknown, channel: string): void {
+      const select = byId(node, "ws-release-channel");
+      if (select === undefined) throw new Error("no release channel select");
+      (attrsOf(select).onchange as (event: Event) => void)({
+        target: { value: channel },
+      } as unknown as Event);
+    }
+
+    it("shows the release channel the workspace follows, and moves it to the one chosen with nothing else changed", async () => {
+      const { draw, written, letGo } = await holding({
+        channel: "beta",
+        is_auto_update_enabled_here: true,
+        window_start_hour_here: 21,
+        window_end_hour_here: 23,
+      });
+      try {
+        expect(channelShown(draw(HOLDING))).toBe("beta");
+        expect(
+          allText(byId(draw(HOLDING), "ws-release-channel-note")),
+        ).toContain("it stays as it is until that channel catches up");
+
+        chooseChannel(draw(HOLDING), "stable");
+        await settleAll();
+
+        // What is the workspace's own is left out, so the workspace keeps it.
+        expect(written()).toEqual({ ...ACCOUNT_SETTINGS, channel: "stable" });
+        expect(channelShown(draw(HOLDING))).toBe("stable");
+        expect(
+          attrsOf(byId(draw(HOLDING), "update-window-start-workspace") as AnyVnode)
+            .value,
+        ).toBe("21");
+        expect(byId(draw(HOLDING), "ws-release-channel-error")).toBeUndefined();
+      } finally {
+        letGo();
+      }
+    });
+
+    it("takes no second choice of channel while a change is out", async () => {
+      const { draw, letGo } = await holding({ channel: "beta" });
+      const isSelectDisabled = (): unknown =>
+        attrsOf(byId(draw(HOLDING), "ws-release-channel") as AnyVnode).disabled;
+      try {
+        expect(isSelectDisabled()).toBe(false);
+
+        chooseChannel(draw(HOLDING), "stable");
+
+        expect(isSelectDisabled()).toBe(true);
+
+        await settleAll();
+
+        expect(isSelectDisabled()).toBe(false);
+      } finally {
+        letGo();
+      }
+    });
+
+    it("writes nothing when the channel chosen is the one the workspace is on", async () => {
+      const { draw, written, letGo } = await holding({ channel: "beta" });
+      try {
+        chooseChannel(draw(HOLDING), "beta");
+        await settleAll();
+
+        expect(written()).toBeUndefined();
+      } finally {
+        letGo();
+      }
+    });
+
+    it("lists a channel this build does not know as the one chosen, beside the ones it offers", async () => {
+      const { draw, letGo } = await holding({ channel: "nightly" });
+      try {
+        const tab = draw(HOLDING);
+
+        expect(channelShown(tab)).toBe("nightly");
+        expect(
+          collectVnodes(byId(tab, "ws-release-channel"))
+            .filter((vnode) => vnode.tag === "option")
+            .map((vnode) => attrsOf(vnode).value),
+        ).toEqual(["stable", "beta", "alpha", "nightly"]);
+      } finally {
+        letGo();
+      }
+    });
+
+    it("says that a change of channel failed, shows the channel the workspace is still on, and sends the choice again when it is made again", async () => {
+      const { draw, written, failNextWrite, letGo } = await holding({
+        channel: "beta",
+      });
+      try {
+        failNextWrite();
+        chooseChannel(draw(HOLDING), "alpha");
+        await settleAll();
+
+        expect(
+          allText(byId(draw(HOLDING), "ws-release-channel-error")),
+        ).toContain("Couldn't reach this workspace to change its release channel");
+        expect(channelShown(draw(HOLDING))).toBe("beta");
+
+        chooseChannel(draw(HOLDING), "alpha");
+        await settleAll();
+
+        expect(written()).toEqual({ ...ACCOUNT_SETTINGS, channel: "alpha" });
+        expect(byId(draw(HOLDING), "ws-release-channel-error")).toBeUndefined();
+        expect(channelShown(draw(HOLDING))).toBe("alpha");
+      } finally {
+        letGo();
+      }
+    });
+
+    it("clears all that is the workspace's own for Use Studio settings", async () => {
+      const { draw, written, letGo } = await holding({
+        is_auto_update_enabled_here: true,
+        window_start_hour_here: 21,
+        window_end_hour_here: 23,
+      });
+      try {
+        choose(draw(HOLDING), "studio");
+        await settleAll();
+
+        expect(written()).toEqual({
+          ...ACCOUNT_SETTINGS,
+          is_auto_update_enabled_here: null,
+          window_start_hour_here: null,
+          window_end_hour_here: null,
+        });
+      } finally {
+        letGo();
+      }
+    });
+  });
+
+  it("offers no release channel for a workspace that holds no update settings, which follows none", async () => {
+    const { draw } = await harness({ promptDecision: "declined" });
+
+    const tab = draw(BACKED);
+
+    expect(byId(tab, "ws-auto-update-choices")).toBeDefined();
+    expect(byId(tab, "ws-release-channel-section")).toBeUndefined();
   });
 
   it("leaves a press that is still out pending when the setting is changed meanwhile", async () => {

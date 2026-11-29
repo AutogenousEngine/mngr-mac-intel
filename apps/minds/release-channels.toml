@@ -86,3 +86,45 @@ template_ref = "minds-v0.10.5"
 
 [web_channels.alpha]
 template_ref = "minds-v0.10.7"
+
+# Which release of the doorway (libs/doorway, the `imbue-doorway` package a
+# workspace's machine runs) the machines on each channel are offered, and the
+# digests of each release's packages. `apt-mirror doorway publish` signs and
+# publishes these as the suites of the apt repository at
+# https://apt.imbuepackages.com/doorway/release/ (apps/apt_mirror/README.md,
+# "The doorway's repository"); the procedure is the "Release and promote the
+# doorway" step of apps/minds/docs/deploy/ops/app-release.md.
+#
+# NOT DECLARED YET: no release of the doorway has been published. While this
+# file holds no `[doorway_channels.*]` table, the publish has nothing to do
+# and says so. The first promotion adds all three channel tables at once (a
+# file that declares some and not all is refused) and the release's packages
+# table, in this form:
+#
+#   [doorway_channels.stable]
+#   version = "0.2.0"
+#
+#   [doorway_channels.beta]
+#   version = "0.2.0"
+#
+#   [doorway_channels.alpha]
+#   version = "0.2.0"
+#
+#   [doorway_packages."0.2.0"]
+#   amd64 = "<sha256 of imbue-doorway_0.2.0_amd64.deb, 64 lowercase hex digits>"
+#   arm64 = "<sha256 of imbue-doorway_0.2.0_arm64.deb, 64 lowercase hex digits>"
+#
+# A `[doorway_packages."X.Y.Z"]` table is what makes a release publishable. A
+# suite lists exactly the versions that have a table and are not newer than its
+# channel's `version`, and the publish signs a package only when the bytes in
+# the bucket have the digest declared here. A package nobody declared is never
+# listed, so this file, and not the bucket, says what a machine can install.
+# The `doorway-release` workflow prints the table of the release it adds to the
+# pool: paste it as printed, in the pull request that first names the version.
+#
+# Keep the table of every earlier release. A suite goes on listing them, which
+# is what lets a machine put back the version it ran before an update.
+#
+# Channels stay ordered (alpha >= beta >= stable), and none moves back to a
+# version older than its suite serves: a machine would not go back to it, so a
+# bad release is withdrawn by releasing a newer one.

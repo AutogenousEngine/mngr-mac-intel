@@ -3,11 +3,12 @@
 // models/updateSurfaces.ts; this draws it and runs the presses.
 
 import m from "mithril";
+import { getPlatform } from "../../../platform/current";
 import { getAppContext } from "../../../app-context";
 import type {
   UiWorkspaceUpdate,
   WorkspaceAutoUpdateMode,
-} from "../../../channel/messages";
+} from "../../../platform/feed/messages";
 import {
   KERNEL_FIX_DETAILS,
   KERNEL_FIX_RESTART_LINE,
@@ -18,11 +19,14 @@ import {
   isSkipOffered,
   isSpecificVersionOffered,
   kernelCardFor,
+  MACHINE_CARD_TITLE,
+  machineCardFor,
   updateTabActionsFor,
   updateTabStatusFor,
 } from "../../../models/updateSurfaces";
 import type {
   KernelCard,
+  MachineCardAction,
   UpdateStatusIcon,
   UpdateStatusTone,
   UpdateTabAction,
@@ -32,6 +36,7 @@ import {
   devBuildTargetRef,
   displayVersion,
   formatClockMinute,
+  isWorkspaceTooNew,
   recordedDispatchFailure,
   skipConfirmationLine,
   skippedVersionText,
@@ -56,10 +61,15 @@ import {
 import type { UpdateDispatchErrorOptions } from "../../components/UpdateDispatchErrorNotice";
 import { variantBesideErrors } from "../../components/variantBesideErrors";
 import type { ErrorAction } from "../../../models/errors";
+import type { MachineFailure } from "../../../machine/wording";
+import { ErrorDetailsToggle, ErrorNotice, detailsPanel } from "../../components/ErrorDisplay";
+import { remedyActions } from "../../components/errorRemedies";
 import { AskAgentModel } from "../../../models/assistChat";
 import { recoveryRoute } from "../../../models/create";
 import { rememberSettingsPlace } from "../settings/settings-route";
 import { renderUpdateWindowPicker } from "../../components/UpdateWindowPicker";
+import { renderReleaseChannelSelect } from "../../components/ReleaseChannelSelect";
+import type { ReleaseChannelName } from "../../../platform/workspace/releaseChannel";
 import { settingsFailureLine } from "../../components/SettingsFailureLine";
 
 export interface UpdatesGroupAttrs {
@@ -84,6 +94,11 @@ interface UpdatesGroupState {
   /** Why the last automatic-updates write failed, said beside the choices
    * rather than the update, and the write its Try again sends again. */
   autoUpdateError: { error: UpdateDispatchError; retry: () => void } | null;
+  /** A change of release channel is out. */
+  isChannelWriting: boolean;
+  /** Why the last change of release channel failed. The select is back on
+   * the channel the workspace follows, and choosing again sends it again. */
+  channelError: UpdateDispatchError | null;
   isSecurityDetailsOpen: boolean;
   isSpecificVersionOpen: boolean;
   specificVersion: string;
@@ -95,6 +110,11 @@ interface UpdatesGroupState {
   isKernelPending: boolean;
   kernelError: UpdateDispatchError | null;
   isKernelDetailsOpen: boolean;
+  /** The machine software card's press waiting on its answer; its button spins. */
+  machinePending: "update" | "check" | null;
+  /** Why that card's last press was not carried out. */
+  machineFailure: MachineFailure | null;
+  isMachineDetailsOpen: boolean;
 }
 
 function freshState(): UpdatesGroupState {
@@ -105,6 +125,8 @@ function freshState(): UpdatesGroupState {
     error: null,
     isAutoUpdateWriting: false,
     autoUpdateError: null,
+    isChannelWriting: false,
+    channelError: null,
     isSecurityDetailsOpen: false,
     isSpecificVersionOpen: false,
     specificVersion: "",
@@ -113,6 +135,9 @@ function freshState(): UpdatesGroupState {
     isKernelPending: false,
     kernelError: null,
     isKernelDetailsOpen: false,
+    machinePending: null,
+    machineFailure: null,
+    isMachineDetailsOpen: false,
   };
 }
 
@@ -327,6 +352,7 @@ const PRESS_FAILURE: Record<Press, string> = {
 };
 const SIGN_IN_FAILURE = "Couldn't open a chat in this workspace to sign in";
 const AUTO_UPDATE_FAILURE = "Couldn't save this workspace's automatic updates";
+const RELEASE_CHANNEL_FAILURE = "Couldn't change this workspace's release channel";
 const KERNEL_FIX_FAILURE = "Couldn't restart this machine onto the fixed kernel";
 
 /** "Turn on auto-updates": green rather than the inverse primary, since yes is the good outcome. */
@@ -395,8 +421,14 @@ export function UpdatesGroup(): m.Component<UpdatesGroupAttrs> {
   }
 
   return {
+    oninit(vnode) {
+      getAppContext().stores.updates.noteUpdatesTabOpened(vnode.attrs.agentId);
+    },
     onbeforeupdate(vnode, old) {
-      if (vnode.attrs.agentId !== old.attrs.agentId) settleShown();
+      if (vnode.attrs.agentId !== old.attrs.agentId) {
+        settleShown();
+        getAppContext().stores.updates.noteUpdatesTabOpened(vnode.attrs.agentId);
+      }
       return true;
     },
     onremove() {
@@ -417,6 +449,8 @@ export function UpdatesGroup(): m.Component<UpdatesGroupAttrs> {
         updates.isQuietWhileStopped(agentId),
         autoUpdate.isEnabled,
         autoUpdate.window,
+        updates.isSelfArming(agentId),
+        updates.gettingCurrent,
       );
       shown = { agentId, situation: status.situation };
       const chatAgentId = updateChatAgentIdFor(update, isUpdating);
@@ -663,11 +697,19 @@ export function UpdatesGroup(): m.Component<UpdatesGroupAttrs> {
             ],
           ),
         ],
-        kernelCardView(agentId, update, local),
-        m("div", { class: "mt-8" }, [
-          m(SectionHeader, "Automatic updates"),
-          automaticUpdatesSection(agentId, autoUpdate, local, askAgent),
-        ]),
+        // Nothing is offered on a workspace this build is too old for: its
+        // settings were never read, and every choice would be refused.
+        ...(isWorkspaceTooNew(update)
+          ? []
+          : [
+              kernelCardView(agentId, update, local),
+              machineCardView(agentId, local),
+              m("div", { class: "mt-8" }, [
+                m(SectionHeader, "Automatic updates"),
+                automaticUpdatesSection(agentId, autoUpdate, local, askAgent),
+              ]),
+              releaseChannelSection(agentId, local, askAgent),
+            ]),
       ]);
     },
   };
@@ -791,6 +833,125 @@ function kernelCardView(agentId: string, update: UiWorkspaceUpdate, local: Updat
         : null,
       errorOptions !== null ? m("div", { class: "mt-3" }, updateDispatchErrorNotice(errorOptions)) : null,
       controls !== null ? m("div", { class: "mt-3" }, controls) : null,
+    ],
+  );
+}
+
+const MACHINE_DETAILS_ID = "ws-machine-details";
+
+/**
+ * The card for the software a workspace's machine runs for its owner: the
+ * version it runs, the update on offer, what a run is doing and how the last
+ * one ended. Its update is offered beside the workspace's own, and neither
+ * waits for the other. Nothing is drawn for a machine that does not update
+ * itself.
+ */
+function machineCardView(agentId: string, local: UpdatesGroupState): m.Children {
+  const updates = getAppContext().stores.updates;
+  const card = machineCardFor(updates.machineUpdateFor(agentId), {
+    nowMs: Date.now(),
+    // A client with a computer reaches the machine without the workspace,
+    // so restarting the workspace is not how it gets to one.
+    isRestartOffered: !getPlatform().capabilities.hasComputer,
+  });
+  if (card === null) {
+    // A card shown later is a new situation; a press's leftovers are not its.
+    local.machineFailure = null;
+    local.isMachineDetailsOpen = false;
+    return null;
+  }
+  const send = (kind: "update" | "check", call: () => Promise<MachineFailure | null>): void => {
+    local.machinePending = kind;
+    local.machineFailure = null;
+    void call().then((failure) => {
+      local.machinePending = null;
+      local.machineFailure = failure;
+      m.redraw();
+    });
+  };
+  const onAction = (action: MachineCardAction): void => {
+    switch (action.kind) {
+      case "update":
+        send("update", () => updates.startMachineUpdate(agentId, action.version));
+        return;
+      case "check":
+        send("check", () => updates.checkMachineUpdate(agentId));
+        return;
+      case "dismiss":
+        updates.dismissMachineUpdateNotice(agentId);
+        return;
+      case "restart-workspace":
+        // Recovery restarts it and comes back to this tab.
+        m.route.set(recoveryRoute(agentId, m.route.get() ?? "", "restart"));
+        return;
+    }
+  };
+  const failure = local.machineFailure;
+  const failureActions = failure === null ? [] : remedyActions(failure.remedy);
+  const shownErrors = failure === null ? [] : [{ message: failure.error.message, actions: failureActions }];
+  const details = card.details;
+  // What a later run printed is not what the reader opened.
+  if (details === null) local.isMachineDetailsOpen = false;
+  return m(
+    "div",
+    {
+      id: "ws-machine-card",
+      "data-state": card.state,
+      class: "mt-4 rounded-lg border border-default px-3 py-2.5",
+    },
+    [
+      m("p", { id: "ws-machine-title", class: "flex items-center gap-1.5 type-body font-medium text-primary" }, [
+        m("span", { class: `inline-flex shrink-0 ${TONE_TEXT[card.tone]}` }, statusIcon(card.icon)),
+        MACHINE_CARD_TITLE,
+      ]),
+      m("p", { id: "ws-machine-line", class: "mt-1 type-body text-primary" }, [
+        card.line,
+        details === null
+          ? null
+          : [
+              " ",
+              m(ErrorDetailsToggle, {
+                id: MACHINE_DETAILS_ID,
+                isOpen: local.isMachineDetailsOpen,
+                onToggle: () => (local.isMachineDetailsOpen = !local.isMachineDetailsOpen),
+              }),
+            ],
+      ]),
+      details !== null && local.isMachineDetailsOpen
+        ? m("div", { class: "mt-2" }, detailsPanel(MACHINE_DETAILS_ID, details))
+        : null,
+      card.note === null ? null : m("p", { id: "ws-machine-note", class: "mt-2 type-helper text-secondary" }, card.note),
+      failure === null
+        ? null
+        : m(
+            "div",
+            { class: "mt-3" },
+            m(ErrorNotice, {
+              id: "ws-machine-error",
+              error: failure.error,
+              actions: failureActions,
+              isBugReportOffered: failure.isReportable,
+              workspaceAgentId: agentId,
+            }),
+          ),
+      card.actions.length === 0
+        ? null
+        : m(
+            "div",
+            { class: "mt-3 flex flex-wrap items-center gap-2" },
+            card.actions.map((action) =>
+              m(
+                Button,
+                {
+                  variant: variantBesideErrors(action.variant, shownErrors),
+                  id: `ws-machine-${action.kind}`,
+                  disabled: local.machinePending !== null,
+                  onclick: () => onAction(action),
+                },
+                local.machinePending === action.kind ? m(Spinner, { size: "sm" }) : action.label,
+              ),
+            ),
+          ),
     ],
   );
 }
@@ -1097,17 +1258,20 @@ function automaticUpdatesSection(
   };
   const customStart = override?.window_start_hour ?? studioHours.start;
   const customEnd = override?.window_end_hour ?? studioHours.end;
-  const change = m(
-    "button",
-    {
-      type: "button",
-      id: "ws-auto-update-change",
-      class:
-        "text-primary underline underline-offset-2 hover:opacity-80 cursor-pointer",
-      onclick: () => rememberSettingsPlace({ tab: "studio", section: "updates" }),
-    },
-    "Change",
-  );
+  // Studio's settings are a page of the app's own, kept on the user's computer.
+  const change = getPlatform().capabilities.hasComputer
+    ? m(
+        "button",
+        {
+          type: "button",
+          id: "ws-auto-update-change",
+          class:
+            "text-primary underline underline-offset-2 hover:opacity-80 cursor-pointer",
+          onclick: () => rememberSettingsPlace({ tab: "studio", section: "updates" }),
+        },
+        "Change",
+      )
+    : null;
   const studioTag = m(
     "span",
     {
@@ -1218,4 +1382,60 @@ function automaticUpdatesSection(
         )
       : null,
   ];
+}
+
+/** The release channel the workspace follows, and the select that moves it.
+ * Nothing for a workspace that holds no update settings: it follows no
+ * channel. */
+function releaseChannelSection(
+  agentId: string,
+  local: UpdatesGroupState,
+  askAgent: AskAgentModel,
+): m.Children {
+  const { stores, shell } = getAppContext();
+  const updates = stores.updates;
+  const channel = updates.releaseChannelFor(agentId);
+  if (channel === null) return null;
+  const write = (next: ReleaseChannelName): void => {
+    local.isChannelWriting = true;
+    local.channelError = null;
+    void updates.setReleaseChannel(agentId, next).then((result) => {
+      local.isChannelWriting = false;
+      if (!result.isOk)
+        local.channelError = updateActionError(result, RELEASE_CHANNEL_FAILURE);
+      m.redraw();
+    });
+  };
+  return m("div", { id: "ws-release-channel-section", class: "mt-8" }, [
+    m(SectionHeader, "Release channel"),
+    m("div", { class: "flex items-center gap-3" }, [
+      renderReleaseChannelSelect({
+        id: "ws-release-channel",
+        label: "Release channel",
+        value: channel,
+        isDisabled: local.isChannelWriting,
+        onChange: write,
+      }),
+      local.isChannelWriting ? m(Spinner, { size: "sm" }) : null,
+    ]),
+    m(
+      "p",
+      { id: "ws-release-channel-note", class: "mt-2 type-helper text-tertiary" },
+      "This workspace updates to the newest release on its channel. On a channel whose newest release is older " +
+        "than this workspace's version, it stays as it is until that channel catches up.",
+    ),
+    local.channelError !== null
+      ? m(
+          "div",
+          { class: "mt-2" },
+          updateDispatchErrorNotice({
+            id: "ws-release-channel-error",
+            agentId,
+            error: local.channelError,
+            askAgent,
+            onCreateWorkspace: () => shell.routeToHub("/create"),
+          }),
+        )
+      : null,
+  ]);
 }

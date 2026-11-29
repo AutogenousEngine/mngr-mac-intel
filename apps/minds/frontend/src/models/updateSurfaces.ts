@@ -3,12 +3,20 @@
 // pushed update state, so every state's label, tone, click target, status
 // block and action row can be read and tested in one place.
 
-import type { UiWorkspaceUpdate } from "../channel/messages";
+import { ownValue } from "../machine/ownValue";
+import type { UiWorkspaceUpdate } from "../platform/feed/messages";
+import type { MachineUpdateRun } from "../platform/machine/operations";
+import type { MachineUpdateRow } from "../platform/workspace/machineUpdateRow";
+import { newerWorkspaceSentence } from "../platform/workspace/routes";
+import type { GettingCurrent } from "../platform/workspace/routes";
+import { OLDEST_IN_PLACE_UPDATABLE_VERSION } from "../platform/workspace/updateRow";
+import { formatRelativeAgo } from "./backups";
 import {
   displayVersion,
   isArmedByAutoUpdate,
   isHandledByAutoUpdate,
   isKernelFixInFlight,
+  isWorkspaceTooNew,
   isKernelFixOffered,
   isRecreationRequired,
   isRunInFlight,
@@ -48,7 +56,8 @@ export interface UpdatePill {
     | "needs-recreation"
     | "updated-with-note"
     | "kernel-restarting"
-    | "kernel-update";
+    | "kernel-update"
+    | "machine-security-update";
   label: string;
   /** "attention" is the solid orange pill: the update needs the user. "quiet"
    * is the grey pill with a dot: information only. */
@@ -84,6 +93,7 @@ const NEEDS_ANSWER_NO_CHAT_TOOLTIP = "This workspace's update needs your answer.
 const OUT_OF_DATE_TOOLTIP = "This workspace is running an older version of Imbue Studio.";
 const SECURITY_TOOLTIP = "An update for this workspace is available, which includes a critical security fix.";
 const KERNEL_TOOLTIP = "This workspace's machine needs a restart to apply a kernel security fix.";
+const MACHINE_SECURITY_TOOLTIP = "An update for this workspace's machine software is available, which includes a security fix.";
 
 /**
  * The titlebar pill for one workspace's update, or null for none: a run in
@@ -184,7 +194,9 @@ export function updatePillFor(
       "This workspace is too old to update in place.",
       "tab",
     );
-  if (isUpdateSkipped(update)) return null;
+  // A release the owner skipped is the template's, and so is an update that
+  // auto-update will take: neither says anything of the machine's own.
+  if (isUpdateSkipped(update)) return machineSecurityPillOf(update);
   if (update.needs_sign_in ?? false)
     return attentionPill(
       "needs-sign-in",
@@ -193,7 +205,7 @@ export function updatePillFor(
       "tab",
     );
   if (isUpdateOffered(update) && !(update.is_scheduled ?? false)) {
-    if (isHandledByAutoUpdate(update, isAutoUpdateEnabled)) return null;
+    if (isHandledByAutoUpdate(update, isAutoUpdateEnabled)) return machineSecurityPillOf(update);
     if (isSecurityUpdate(update))
       return attentionPill("security-update", "Security update available", SECURITY_TOOLTIP, "tab");
     return {
@@ -206,10 +218,33 @@ export function updatePillFor(
       target: "tab",
     };
   }
+  // The tab of a workspace this build is too old for offers nothing, its kernel's restart included.
+  if (isWorkspaceTooNew(update)) return null;
   // The template is settled; the machine under it still needs its kernel restart.
   if (isKernelFixOffered(update) && !isRunInFlight(update))
     return attentionPill("kernel-update", "Security update available", KERNEL_TOOLTIP, "tab");
-  return null;
+  return machineSecurityPillOf(update);
+}
+
+/** The pill that asks for the machine's own security update, or null where none is offered. */
+function machineSecurityPillOf(update: UiWorkspaceUpdate): UpdatePill | null {
+  return isMachineSecurityUpdateOffered(update.machine ?? null)
+    ? attentionPill("machine-security-update", "Security update available", MACHINE_SECURITY_TOOLTIP, "tab")
+    : null;
+}
+
+/** Whether a machine runs software older than the security floor, with the
+ * update that takes it past the floor there to be pressed: the machine
+ * answers, and is doing nothing else, a check this window asked for among it. */
+function isMachineSecurityUpdateOffered(machine: MachineUpdateRow | null): boolean {
+  return (
+    machine !== null &&
+    machine.is_security_update &&
+    machine.reach === "REACHED" &&
+    machine.activity === "IDLE" &&
+    !machine.is_check_pending &&
+    machine.pending_start_version === null
+  );
 }
 
 function attentionPill(
@@ -257,9 +292,6 @@ const CHECK_IN_LINE = "Check in with the update agent in the update chat.";
 
 /** What a stopped machine's update surfaces say, its update state being held back until it starts. */
 const STOPPED_UPDATES_LINE = "Start this workspace to see its updates.";
-
-/** The oldest version that updates in place; anything older needs a new workspace. */
-const OLDEST_IN_PLACE_VERSION = "minds-v0.3.10";
 
 /** What the verdict of a finished run says, in the reader's terms; it points at the run's chat only when
  * the app knows the chat. */
@@ -319,6 +351,10 @@ const NO_APP_VERSION_LINE =
   "This build of Imbue Studio tracks a branch rather than a released version, so it has nothing to compare " +
   "workspaces against. Every workspace reads as unknown here, whatever version it is on.";
 
+const NO_CHANNEL_VERSION_LINE =
+  "This workspace hasn't read which version its release channel is on yet, so there is nothing to compare " +
+  "its own version against. It reads the channel by itself, and this page says what it found once it has.";
+
 /** The situations an update can be started or scheduled from, whose costs the tab says. */
 const COST_SITUATIONS: ReadonlySet<UpdateSituation> = new Set<UpdateSituation>([
   "offered",
@@ -341,7 +377,11 @@ const RELEASE_ON_OFFER_SITUATIONS: ReadonlySet<UpdateSituation> = new Set<Update
  * store's word that nothing of a stopped machine's update state is shown;
  * `workspaceWindow` is the window its updates start in (its own, else
  * Studio's), which its schedule falls back to when the machine's own file
- * names none.
+ * names none; `isSelfArming` is whether the machine arms its own updates
+ * (`UpdatesStore.isSelfArming`), which is also the machine whose row measures
+ * it against its own release channel's version and not against the app's;
+ * `gettingCurrent` is how this platform's client gets current, which a
+ * machine that is too new for it is told.
  */
 export function updateTabStatusFor(
   update: UiWorkspaceUpdate,
@@ -349,6 +389,8 @@ export function updateTabStatusFor(
   isQuietWhileStopped: boolean,
   isAutoUpdateEnabled: boolean,
   workspaceWindow: string,
+  isSelfArming = false,
+  gettingCurrent: GettingCurrent = "UPDATE_APP",
 ): UpdateTabStatus {
   const situation: UpdateSituation = isQuietWhileStopped ? "stopped" : updateSituation(update, isUpdating);
   const base = {
@@ -436,10 +478,22 @@ export function updateTabStatusFor(
         title: "Too old to update in place",
         line:
           `This workspace runs ${displayVersion(update.current_version) || "an old version"}; the oldest that ` +
-          `updates in place is ${displayVersion(OLDEST_IN_PLACE_VERSION)}. Create a new workspace and ask its ` +
+          `updates in place is ${displayVersion(OLDEST_IN_PLACE_UPDATABLE_VERSION)}. Create a new workspace and ask its ` +
           "agent to migrate your work across.",
       };
     case "app-behind":
+      // The version such a machine is ahead of is its release channel's, which
+      // no update of the app moves.
+      if (isSelfArming)
+        return {
+          ...base,
+          tone: "neutral",
+          icon: "arrow-up",
+          title: "Ahead of its release channel",
+          line:
+            `This workspace (${displayVersion(update.current_version)}) is newer than the version its release ` +
+            `channel is on (${displayVersion(update.supported_version)}). There's nothing to run here.`,
+        };
       return {
         ...base,
         tone: "neutral",
@@ -501,6 +555,16 @@ export function updateTabStatusFor(
             versions: landed,
           };
     case "unknown":
+      if (isWorkspaceTooNew(update))
+        return {
+          ...base,
+          tone: "warn",
+          icon: "alert",
+          title: "Needs a newer Imbue Studio",
+          line: newerWorkspaceSentence(gettingCurrent),
+          versions: null,
+          isCostShown: false,
+        };
       return update.unknown_reason === "NO_APP_VERSION"
         ? {
             ...base,
@@ -514,7 +578,9 @@ export function updateTabStatusFor(
               "just minds-start pins this build to your template worktree's branch. To compare against a " +
               "release instead, launch with just minds-start-cloud or just minds-start <minds-vX.Y.Z>.",
           }
-        : { ...base, tone: "neutral", icon: "alert", title: "Version unknown", line: UNREADABLE_MACHINE_LINE };
+        : update.unknown_reason === "NO_CHANNEL_VERSION"
+          ? { ...base, tone: "neutral", icon: "alert", title: "Version unknown", line: NO_CHANNEL_VERSION_LINE }
+          : { ...base, tone: "neutral", icon: "alert", title: "Version unknown", line: UNREADABLE_MACHINE_LINE };
     case "up-to-date":
       return {
         ...base,
@@ -573,9 +639,11 @@ export function updateTabActionsFor(
       : [schedule, now];
   };
   switch (status.situation) {
+    case "unknown":
+      // Every action inside a workspace this build is too old for is refused.
+      return isWorkspaceTooNew(update) ? [] : pressPair();
     case "offered":
     case "skipped":
-    case "unknown":
       return pressPair();
     case "scheduled": {
       const actions: UpdateTabAction[] = [
@@ -636,7 +704,7 @@ export function isSkipOffered(actions: UpdateTabAction[]): boolean {
 
 /** Whether "Update to a specific version" is offered: on any machine that can update in place. */
 export function isSpecificVersionOffered(update: UiWorkspaceUpdate, status: UpdateTabStatus): boolean {
-  return status.situation !== "stopped" && !isRecreationRequired(update);
+  return status.situation !== "stopped" && !isRecreationRequired(update) && !isWorkspaceTooNew(update);
 }
 
 /** The tab's two cost notes, said wherever an update can be started. */
@@ -707,5 +775,324 @@ export function kernelCardFor(update: UiWorkspaceUpdate): KernelCard | null {
     title: KERNEL_FIX_TITLE,
     line: `This workspace's machine runs ${running}; the fix is in ${kernel.fixed_version || "a newer one"}.`,
     actionLabel: "Restart machine",
+  };
+}
+
+/** The heading of the Updates tab's card for the software a workspace's machine runs for its owner. */
+export const MACHINE_CARD_TITLE = "Machine software";
+/** What taking that update costs, said wherever it is offered. */
+export const MACHINE_UPDATE_INTERRUPTION_NOTE =
+  "Requests this workspace's agents are sending to connected services are interrupted for a few seconds while it " +
+  "updates.";
+
+/** A button of the machine software card. An update names the version the card shows. */
+export type MachineCardAction = { label: string; variant: "primary" | "secondary" | "ghost" } & (
+  | { kind: "update"; version: string }
+  | { kind: "check" | "dismiss" | "restart-workspace" }
+);
+
+/** What the Updates tab's machine software card says for one machine. */
+export interface MachineCard {
+  state:
+    | "up-to-date"
+    | "unchecked"
+    | "checking"
+    | "available"
+    | "running"
+    | "busy"
+    | "updated"
+    | "went-back"
+    | "failed"
+    | "stalled"
+    | "check-failed"
+    | "unreachable";
+  tone: UpdateStatusTone;
+  icon: UpdateStatusIcon;
+  line: string;
+  /** What taking the update costs, under the line; null where none is offered. */
+  note: string | null;
+  /** What the machine's last update printed, behind "See details"; null where there is nothing to show. */
+  details: string | null;
+  /** The buttons, the main one first; none while there is nothing to press. */
+  actions: MachineCardAction[];
+}
+
+export interface MachineCardOptions {
+  nowMs: number;
+  /** Whether restarting the workspace is what reaches a machine that stopped answering during an update: so
+   * for a client whose only way to the machine is through the workspace. */
+  isRestartOffered: boolean;
+}
+
+function machineVersionText(version: string): string {
+  return version === "" ? "an unknown version" : `version ${version}`;
+}
+
+const CHECK_AGAIN: MachineCardAction = { kind: "check", label: "Check again", variant: "secondary" };
+const DISMISS: MachineCardAction = { kind: "dismiss", label: "Dismiss", variant: "ghost" };
+
+function tryAgain(version: string): MachineCardAction {
+  return { kind: "update", label: "Try again", variant: "primary", version };
+}
+
+/** The start of the version the machine is offered after a run that ended otherwise. The card's line names the
+ * run's own version, so an offer of another names itself. */
+function retryWith(offeredVersion: string, run: MachineUpdateRun): MachineCardAction {
+  if (offeredVersion === run.target_version) return tryAgain(offeredVersion);
+  return { kind: "update", label: `Update to ${offeredVersion}`, variant: "primary", version: offeredVersion };
+}
+
+/** What a run that is under way is doing, by the machine's word for it. */
+export function machineRunLines(run: MachineUpdateRun): Readonly<Record<string, string>> {
+  const target = machineVersionText(run.target_version);
+  return {
+    DOWNLOADING: `Downloading ${target}. Nothing is interrupted yet.`,
+    INSTALLING:
+      `Installing ${target}. Requests this workspace's agents are sending to connected services are interrupted ` +
+      "for a few seconds.",
+    VERIFYING: `Installed ${target}. Checking that it started correctly.`,
+    ROLLING_BACK: `The update to ${target} didn't start correctly. Going back to ${machineVersionText(run.from_version)}.`,
+  };
+}
+
+const IMBUE_UPDATE_SERVER = "Imbue's update server";
+
+/** Why a machine could not read which version its release channel is on, by the machine's word for it. */
+export const CHECK_FAILURE_SENTENCES: Readonly<Record<string, string>> = {
+  REPOSITORY_NOT_REACHED: `This workspace's machine couldn't reach ${IMBUE_UPDATE_SERVER} to check for a newer version.`,
+  REPOSITORY_REFUSED:
+    `This workspace's machine couldn't verify what ${IMBUE_UPDATE_SERVER} sent, so it doesn't know whether a newer ` +
+    "version is out.",
+};
+
+/** Why an update ended without the machine on its version, by the machine's word for it. */
+export function machineFailureLines(run: MachineUpdateRun, installedVersion: string): Readonly<Record<string, string>> {
+  const target = machineVersionText(run.target_version);
+  const installed = machineVersionText(installedVersion);
+  return {
+    REPOSITORY_NOT_REACHED:
+      `The update to ${target} didn't start: this workspace's machine couldn't reach ${IMBUE_UPDATE_SERVER}. ` +
+      "Nothing was changed.",
+    REPOSITORY_REFUSED:
+      `The update to ${target} didn't start: this workspace's machine couldn't verify what ${IMBUE_UPDATE_SERVER} ` +
+      "sent. Nothing was changed.",
+    VERSION_NOT_FOUND: `The update didn't start: ${target} is no longer offered. Nothing was changed.`,
+    NOT_NEWER: `The update didn't start: ${target} isn't newer than what this workspace's machine runs. Nothing was changed.`,
+    INSTALL_FAILED: `The update to ${target} couldn't be installed. This workspace's machine runs ${installed}.`,
+    NO_WAY_BACK:
+      `The update to ${target} didn't start correctly, and this workspace's machine couldn't go back to ` +
+      `${machineVersionText(run.from_version)}. Its agents' requests to connected services may fail until a newer ` +
+      "version is installed.",
+  };
+}
+
+/** The card of a run that has ended, or null for one whose end the card does not show: one whose notice was put
+ * away, an update the machine has since moved on from, and one that went well once a newer version is on offer,
+ * which the card then offers. */
+function endedRunCard(machine: MachineUpdateRow, run: MachineUpdateRun): MachineCard | null {
+  if (run.outcome === null || machine.is_run_notice_dismissed) return null;
+  const target = machineVersionText(run.target_version);
+  const details = run.log_tail === "" ? null : run.log_tail;
+  const offeredVersion = machine.is_update_available ? machine.candidate_version : null;
+  const retry = offeredVersion === null ? [] : [retryWith(offeredVersion, run)];
+  if (run.outcome === "UPDATED") {
+    if (run.target_version !== machine.installed_version || offeredVersion !== null) return null;
+    return {
+      state: "updated",
+      tone: "success",
+      icon: "check",
+      line: `This workspace's machine software was updated to ${target}.`,
+      note: null,
+      details: null,
+      actions: [DISMISS],
+    };
+  }
+  if (run.outcome === "ROLLED_BACK") {
+    if (run.from_version !== machine.installed_version) return null;
+    return {
+      state: "went-back",
+      tone: "error",
+      icon: "alert",
+      line:
+        (run.reason === "INSTALL_FAILED"
+          ? `The update to ${target} couldn't be installed`
+          : `The update to ${target} didn't start correctly`) +
+        `, so this workspace's machine went back to ${machineVersionText(run.from_version)}.`,
+      note: null,
+      details,
+      // The version that went back is tried again, unless the machine has since been offered another, which
+      // the action then names.
+      actions: [...(retry.length > 0 ? retry : [tryAgain(run.target_version)]), DISMISS],
+    };
+  }
+  if (run.outcome === "FAILED") {
+    const known = run.reason === null ? undefined : ownValue(machineFailureLines(run, machine.installed_version), run.reason);
+    return {
+      state: "failed",
+      tone: "error",
+      icon: "alert",
+      line:
+        known ??
+        `The update to ${target} didn't finish${run.reason === null ? "" : ` (${run.reason})`}. This workspace's ` +
+          `machine runs ${machineVersionText(machine.installed_version)}.`,
+      note: null,
+      details,
+      actions: [...retry, DISMISS],
+    };
+  }
+  return {
+    state: "failed",
+    tone: "warn",
+    icon: "question",
+    line: `The update to ${target} ended in a way this version of Imbue Studio doesn't know (${run.outcome}).`,
+    note: null,
+    details,
+    actions: [DISMISS],
+  };
+}
+
+/** What the Updates tab's machine software card says, or null for a machine that does not update itself: the
+ * user's own computer, and a machine from before machines did. What the machine is doing now comes before how
+ * its last update ended, and that before what is on offer. A word of the machine's that this build does not know
+ * is shown, and nothing is offered on it. */
+export function machineCardFor(machine: MachineUpdateRow | null, options: MachineCardOptions): MachineCard | null {
+  if (machine === null) return null;
+  const installed = machineVersionText(machine.installed_version);
+  const run = machine.last_run;
+  if (machine.reach === "LOST_DURING_RUN")
+    return {
+      state: "unreachable",
+      tone: "warn",
+      icon: "alert",
+      line:
+        "This workspace's machine hasn't answered since the update of its software began. The workspace has to be " +
+        "running." +
+        (options.isRestartOffered ? " If it is, restarting the workspace may bring the machine back." : ""),
+      note: null,
+      details: null,
+      actions: options.isRestartOffered
+        ? [{ kind: "restart-workspace", label: "Restart workspace", variant: "secondary" }]
+        : [],
+    };
+  if (machine.reach === "NOT_REACHED")
+    return {
+      state: "unreachable",
+      tone: "warn",
+      icon: "alert",
+      line:
+        "Imbue Studio couldn't reach this workspace's machine to see how its software stands. The workspace has to " +
+        "be running.",
+      note: null,
+      details: null,
+      actions: [],
+    };
+  if (machine.pending_start_version !== null)
+    return {
+      state: "running",
+      tone: "info",
+      icon: "spinner",
+      line: `Starting the update to ${machineVersionText(machine.pending_start_version)}…`,
+      note: null,
+      details: null,
+      actions: [],
+    };
+  const runLine = run === null ? undefined : ownValue(machineRunLines(run), machine.activity);
+  if (runLine !== undefined)
+    return { state: "running", tone: "info", icon: "spinner", line: runLine, note: null, details: null, actions: [] };
+  if (machine.activity === "STALLED" && run !== null)
+    return {
+      state: "stalled",
+      tone: "warn",
+      icon: "alert",
+      line: `The update to ${machineVersionText(run.target_version)} stopped before it finished.`,
+      note: null,
+      details: run.log_tail === "" ? null : run.log_tail,
+      // Only the version the run was for takes it up again.
+      actions: [tryAgain(run.target_version)],
+    };
+  if (machine.activity === "STALLED") {
+    // The machine names no version for the run that stopped, and a start of any version takes that run's place.
+    const offeredVersion = machine.is_update_available ? machine.candidate_version : null;
+    return {
+      state: "stalled",
+      tone: "warn",
+      icon: "alert",
+      line: `An update of this workspace's machine software stopped before it finished. It runs ${installed}.`,
+      note: null,
+      details: null,
+      actions:
+        offeredVersion === null
+          ? [CHECK_AGAIN]
+          : [{ kind: "update", label: `Update to ${offeredVersion}`, variant: "primary", version: offeredVersion }],
+    };
+  }
+  if (machine.activity === "CHECKING" || machine.is_check_pending)
+    return {
+      state: "checking",
+      tone: "info",
+      icon: "spinner",
+      line: "Checking for a newer version…",
+      note: null,
+      details: null,
+      actions: [],
+    };
+  if (machine.activity !== "IDLE")
+    return {
+      state: "busy",
+      tone: "info",
+      icon: "clock",
+      line: `This workspace's machine is busy with its software (${machine.activity}). It runs ${installed}.`,
+      note: null,
+      details: null,
+      actions: [],
+    };
+  const ended = run === null ? null : endedRunCard(machine, run);
+  if (ended !== null) return ended;
+  if (machine.is_update_available && machine.candidate_version !== null) {
+    const candidate = machine.candidate_version;
+    return {
+      state: "available",
+      tone: machine.is_security_update ? "warn" : "info",
+      icon: "arrow-up",
+      line:
+        `Version ${candidate} is available${machine.is_security_update ? ", with a security fix" : ""}. This ` +
+        `workspace's machine runs ${installed}.`,
+      note: MACHINE_UPDATE_INTERRUPTION_NOTE,
+      details: null,
+      actions: [{ kind: "update", label: "Update", variant: "primary", version: candidate }],
+    };
+  }
+  if (machine.check_failure !== null)
+    return {
+      state: "check-failed",
+      tone: "warn",
+      icon: "question",
+      line:
+        (ownValue(CHECK_FAILURE_SENTENCES, machine.check_failure) ??
+          `This workspace's machine couldn't check for a newer version (${machine.check_failure}).`) +
+        ` It runs ${installed}.`,
+      note: null,
+      details: null,
+      actions: [CHECK_AGAIN],
+    };
+  if (machine.checked_at === null)
+    return {
+      state: "unchecked",
+      tone: "neutral",
+      icon: "question",
+      line: `This workspace's machine runs ${installed}. It hasn't checked for a newer one yet.`,
+      note: null,
+      details: null,
+      actions: [{ kind: "check", label: "Check now", variant: "secondary" }],
+    };
+  const checked = formatRelativeAgo(machine.checked_at, options.nowMs);
+  return {
+    state: "up-to-date",
+    tone: "success",
+    icon: "check",
+    line: `This workspace's machine is up to date, on ${installed}.${checked === "" ? "" : ` Last checked ${checked}.`}`,
+    note: null,
+    details: null,
+    actions: [CHECK_AGAIN],
   };
 }

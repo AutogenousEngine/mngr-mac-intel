@@ -1,0 +1,17 @@
+A machine updates its own doorway, from an apt repository Imbue signs (`specs/web-desktop-consolidation/phase_10_machine_update.md`).
+
+- The machine's package carries everything the doorway runs and downloads nothing when it is installed: Node.js at one exact version, latchkey and the HPKE packages with what they depend on as `pnpm-lock.yaml` fixes them, the latchkey plugins at their pinned commits, and the two `curl` programs. It is built for `amd64` and for `arm64`, and is about 54 MB. The build has two stages, one that fetches what `package/pins.json` names into a cache, each download checked against its digest, and one that assembles a package from the cache and reaches no network (`--offline`). `pins.json` no longer names latchkey, which `package.json` and the lockfile decide.
+
+- A package's version is the doorway's own for a release (`pnpm run package --release` writes `X.Y.Z`, and refuses uncommitted changes under `libs/doorway`), and `X.Y.Z~dev.<commit time>.<hash>` otherwise, which dpkg sorts before the release and after every earlier build of it. `--arch` names the architectures, `amd64` when left out, and `--no-packages` writes the installer and the manifest alone.
+
+- `install.sh` takes the place of the bootstrap script. Whoever sends it names a repository (`release` or `dev`), a channel (`stable`, `beta` or `alpha`) and, to install a package it uploaded, that package's path and version. It writes the repository's key and its sources entry where the machine holds none, takes both back where apt cannot read the repository through them (such an entry would fail the machine's every `apt-get update`), installs from the repository on a machine that holds no doorway able to update itself, and leaves any other machine's version alone unless it was handed a package. `manifest.json` names the installer and the packages that were built beside it.
+
+- The package's `preinst` refuses a policy in a format later than its doorway knows, which the bootstrap script checked before.
+
+- Three owner operations, served by a machine's doorway on its owner socket and carried on its signed listener: `update` answers the version installed, the channel followed, the channel's newest version, and how the last update ended, with the end of its log; `update.check` has the machine read its channel's index; `update.start` installs one version, may be delivered twice, and refuses another version while one is being installed (`UPDATE_IN_PROGRESS`). The status gains `package_version`.
+
+- The doorway installs nothing itself. It writes what is wanted to a file and starts one of two fixed systemd units with `systemctl`, which is the one process its own source starts. The package's updater (`/usr/lib/imbue-doorway/libexec/update`, a shell script) runs apt in those units: it installs the version asked for, waits for the new doorway to say it is up and serving as the old one was, and reinstalls the previous package when it does not. A run that a reboot cut short is taken up at the next boot, and a timer has the machine read its channel once a day.
+
+- A machine's doorway writes one line about itself to `/run/imbue-doorway/health`, which is how the updater learns a new doorway came up. New variables the machine role requires, which the unit sets: `DOORWAY_UPDATE_STATE_DIRECTORY`, `DOORWAY_UPDATE_REQUEST_DIRECTORY`, `DOORWAY_HEALTH_FILE` and `DOORWAY_SYSTEMCTL_PATH`.
+
+- The public keys of the two repositories are in `package/keys/`. The package ships the release one, and the installer carries both.

@@ -126,6 +126,7 @@ function InboxPageComponent(): m.Component {
     oninit() {
       const { shell, stores } = getAppContext();
       const activeModel = new InboxModel({
+        workspaceIdOf: (requestId) => stores.requests.workspaceIdOf(requestId),
         // The review is over (the request is answered, or the user closed one
         // the page can't show): back to the pane it was opened from (on its
         // list while other requests are still waiting, on Add connection once
@@ -136,9 +137,11 @@ function InboxPageComponent(): m.Component {
         },
         onResolved: (resolved) => shell.notifyRequestResolved(resolved),
         onGone: (requestId) => shell.forgetWaitingRequest(requestId),
+        onDenialNotRecorded: () => shell.reloadWaitingRequests(),
+        onPermissionsChangedWithoutVerdict: () => shell.reloadWaitingRequests(),
         redraw: () => m.redraw(),
       });
-      activeModel.markPendingSetSeen(stores.requests.requestIds);
+      activeModel.markPendingSetSeen(stores.requests.requestIds, stores.requests.lapsedRequestIds);
       model = activeModel;
       honoredSelection = requestedSelection();
       // The URL already names the request, so its detail does not wait behind
@@ -167,8 +170,10 @@ function InboxPageComponent(): m.Component {
       }
       // Every channel `requests` message redraws mithril, so reconciling from
       // the store here keeps the popup live without its own subscription.
-      if (activeModel.isListLoaded)
-        void activeModel.refreshIfPendingChanged(getAppContext().stores.requests.requestIds);
+      if (activeModel.isListLoaded) {
+        const requests = getAppContext().stores.requests;
+        void activeModel.refreshIfPendingChanged(requests.requestIds, requests.lapsedRequestIds);
+      }
 
       return m("div#request-popup", { class: "flex flex-col gap-3" }, [
         eyebrow(activeModel),

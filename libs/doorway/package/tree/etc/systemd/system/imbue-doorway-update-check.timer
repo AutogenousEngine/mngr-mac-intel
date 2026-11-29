@@ -1,0 +1,13 @@
+[Unit]
+Description=Read the doorway's release channel once a day
+
+[Timer]
+OnCalendar=daily
+# Each machine reads at a time of the day of its own, so that not every
+# machine reads at midnight.
+RandomizedDelaySec=1d
+FixedRandomDelay=true
+Persistent=true
+
+[Install]
+WantedBy=timers.target

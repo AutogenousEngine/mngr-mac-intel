@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { UiWorkspaceUpdate, UiWorkspaceUpdatesMessage } from "../channel/messages";
+import type { UiWorkspaceUpdate, UiWorkspaceUpdatesMessage } from "../platform/feed/messages";
 import {
   UpdatesStore,
   bulkUpdateRefusal,
@@ -19,8 +19,22 @@ import {
   updateBadgeFor,
   updateRunOutcome,
 } from "./updates";
-import { OUT_OF_DATE_UPDATE } from "../testing";
-import { updatePillFor } from "./updateSurfaces";
+import { machineUpdate, machineUpdateRun } from "../platform/machine/fixtures.testing";
+import type { MachineUpdate } from "../platform/machine/operations";
+import { UPDATE_OPERATIONS } from "../platform/workspace/machineUpdate.testing";
+import { updateStateDocument } from "../platform/workspace/updateState.testing";
+import {
+  OUT_OF_DATE_UPDATE,
+  doorwayStatusResponse,
+  forwardedResponse,
+  isMachineStatusRequest,
+  isWorkspaceStatusRequest,
+  jsonResponse,
+  platformOverFetch,
+  settle,
+  workspaceStatusResponse,
+} from "../testing";
+import { machineCardFor, updatePillFor } from "./updateSurfaces";
 
 vi.mock("mithril", () => ({ default: { redraw: () => undefined } }));
 
@@ -418,6 +432,18 @@ describe("updateBadgeFor", () => {
     expect(unreadable?.tooltip).toContain("this workspace");
   });
 
+  it("does not blame the app's build for a workspace that has read no version for its release channel", () => {
+    const justContacted = updateBadgeFor(
+      { ...UNKNOWN, current_version: "minds-v0.3.9", unknown_reason: "NO_CHANNEL_VERSION" },
+      false,
+    );
+
+    expect(justContacted?.label).toBe("Version unknown");
+    expect(justContacted?.tooltip).toBe(
+      "This workspace hasn't read which version its release channel is on yet — open to check",
+    );
+  });
+
   it("shows the run in flight ahead of everything the detection sweep says", () => {
     const badge = updateBadgeFor({ ...OUT_OF_DATE_UPDATE, activity: "APPLYING" }, true);
     expect(badge).toMatchObject({ state: "updating", label: "Updating…", isSpinnerShown: true });
@@ -678,13 +704,11 @@ describe("auto-update's quiet surfaces", () => {
     expect(pillState(stopped, false, true)).toBe("out-of-date");
   });
 
-  it("says a machine is behind once its run for the release on offer has failed and been dismissed", () => {
-    // The sweep does not arm that release again, so nothing would ever say it is behind.
-    const attempted = { ...OUT_OF_DATE_UPDATE, last_dispatch_target_ref: "minds-v0.4.1" };
+  it("says a machine is behind when its update will not be armed with nobody asking", () => {
+    // A release a run already went out for is not armed again, so nothing else would ever say it is behind.
+    const attempted = { ...OUT_OF_DATE_UPDATE, will_self_arm: false };
     expect(updateBadgeFor(attempted, false, true)?.state).toBe("out-of-date");
     expect(pillState(attempted, false, true)).toBe("out-of-date");
-    // A run to another version holds nothing back.
-    expect(pillState({ ...attempted, last_dispatch_target_ref: "minds-v0.3.15" }, false, true)).toBe("none");
   });
 
   it("says a machine that cannot be armed needs a sign-in", () => {
@@ -747,16 +771,20 @@ describe("a run that ended needing the user's decision", () => {
 
 describe("the schedule's lines", () => {
   /** A reader's clock at a fixed offset (minutes east of UTC). */
-  function readerAt(utcOffsetMinutes: number): { now: Date; utcOffsetMinutesAt: () => number } {
-    return { now: new Date("2026-10-20T12:00:00Z"), utcOffsetMinutesAt: () => utcOffsetMinutes };
+  function readerAt(utcOffsetMinutes: number): { utcOffsetMinutesAt: () => number } {
+    return { utcOffsetMinutesAt: () => utcOffsetMinutes };
+  }
+  /** The window fields of a schedule whose three-hour window opens at `opensAt`. */
+  function windowOpeningAt(opensAt: string): { schedule_window_opens_at: number; schedule_window_closes_at: number } {
+    const opensAtSeconds = Date.parse(opensAt) / 1000;
+    return { schedule_window_opens_at: opensAtSeconds, schedule_window_closes_at: opensAtSeconds + 3 * 60 * 60 };
   }
   // 1:00 AM-4:00 AM in Los Angeles under daylight saving (UTC-7).
   const PACIFIC_DAYLIGHT = readerAt(-7 * 60);
   const ARMED = {
     ...OUT_OF_DATE_UPDATE,
     is_scheduled: true,
-    schedule_window_start_minute_utc: 8 * 60,
-    schedule_window_length_minutes: 3 * 60,
+    ...windowOpeningAt("2026-10-21T08:00:00Z"),
   };
 
   it("names the window written into the workspace in the reader's own local time", () => {
@@ -766,23 +794,20 @@ describe("the schedule's lines", () => {
     // A half-hour zone east of UTC reads the same window in the afternoon.
     expect(scheduledLine(ARMED, "2:00 AM-5:00 AM", false, readerAt(5 * 60 + 30))).toContain("(1:30 PM-4:30 PM)");
     // A window that runs past the reader's midnight.
-    expect(scheduledLine({ ...ARMED, schedule_window_start_minute_utc: 6 * 60 }, "", false, PACIFIC_DAYLIGHT)).toContain(
-      "(11:00 PM-2:00 AM)",
-    );
+    expect(
+      scheduledLine({ ...ARMED, ...windowOpeningAt("2026-10-21T06:00:00Z") }, "", false, PACIFIC_DAYLIGHT),
+    ).toContain("(11:00 PM-2:00 AM)");
     // A schedule read with no window falls back to the app's.
     expect(
-      scheduledLine({ ...ARMED, schedule_window_start_minute_utc: null }, "2:00 AM-5:00 AM", false, PACIFIC_DAYLIGHT),
+      scheduledLine({ ...ARMED, schedule_window_opens_at: null }, "2:00 AM-5:00 AM", false, PACIFIC_DAYLIGHT),
     ).toContain("(2:00 AM-5:00 AM)");
   });
 
-  it("reads the window at the offset of its next opening, as the app wrote it, across a daylight-saving change", () => {
-    // Noon on the day before Los Angeles falls back: the next 2:00 AM is 10:00 UTC, past the change.
+  it("reads the window at the reader's offset when it opens, across a daylight-saving change", () => {
+    // Los Angeles falls back at 09:00 UTC: a window that opens at 10:00 UTC opens at 2:00 AM, past the change.
     const fallBack = new Date("2026-11-01T09:00:00Z");
-    const reader = {
-      now: new Date("2026-10-31T19:00:00Z"),
-      utcOffsetMinutesAt: (instant: Date) => (instant < fallBack ? -7 * 60 : -8 * 60),
-    };
-    expect(scheduledLine({ ...ARMED, schedule_window_start_minute_utc: 10 * 60 }, "", false, reader)).toContain(
+    const reader = { utcOffsetMinutesAt: (instant: Date) => (instant < fallBack ? -7 * 60 : -8 * 60) };
+    expect(scheduledLine({ ...ARMED, ...windowOpeningAt("2026-11-01T10:00:00Z") }, "", false, reader)).toContain(
       "(2:00 AM-5:00 AM)",
     );
   });
@@ -948,5 +973,155 @@ describe("the kernel fix action", () => {
     expect(updateBadgeFor({ ...current, kernel: { ...kernel, activity: "INSTALLING" } }, false)?.state).toBe(
       "kernel-restarting",
     );
+  });
+});
+
+describe("the update of a machine's own software, from the store to the machine", () => {
+  const AGENT = "agent-" + "c".repeat(32);
+  const MACHINE = `/ui/api/passthrough/machine/${AGENT}/doorway/v1`;
+  const OFFERED = machineUpdate({ candidate_version: "0.3.0", is_update_available: true });
+
+  /** A store over the desktop's adapter, whose one workspace holds its own
+   * update settings on the `beta` channel, and whose machine holds `world.update`. */
+  async function harness(update: MachineUpdate, operations: string[] = UPDATE_OPERATIONS) {
+    const world = {
+      update,
+      /** What a start and a check are answered with; the update the machine holds, when null. */
+      startAnswer: null as (() => Response) | null,
+      checkAnswer: null as (() => Response) | null,
+      liveness: "RUNNING",
+    };
+    const sent: { line: string; body: unknown }[] = [];
+    const settings = { ...(updateStateDocument().settings as object), channel: "beta" };
+    const platform = platformOverFetch(async (path, init) => {
+      const route = path.split("?")[0];
+      if (isWorkspaceStatusRequest(path)) return workspaceStatusResponse(["update.read"], { compatibility: 1 });
+      if (route.endsWith("/api/workspace/update")) return forwardedResponse(updateStateDocument({ settings }));
+      if (isMachineStatusRequest(path))
+        return doorwayStatusResponse(operations, { package_version: world.update.installed_version });
+      if (!route.startsWith(MACHINE)) return forwardedResponse({ detail: "Not Found" }, 404);
+      const method = init?.method ?? "GET";
+      sent.push({
+        line: `${method} ${route.slice(MACHINE.length)}`,
+        body: typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : null,
+      });
+      if (route === `${MACHINE}/update`) return forwardedResponse(world.update);
+      if (route === `${MACHINE}/update/start` && world.startAnswer !== null) return world.startAnswer();
+      if (route === `${MACHINE}/update/check` && world.checkAnswer !== null) return world.checkAnswer();
+      return forwardedResponse({ update: world.update });
+    });
+    const store = new UpdatesStore(() => world.liveness, platform);
+    store.applyUpdateFactsMessage({
+      type: "workspace_update_facts",
+      facts: { [AGENT]: { row_state: null } },
+      update_window: "2:00 AM-5:00 AM",
+    });
+    // The first read of the workspace, and of its machine after it.
+    for (let turn = 0; turn < 20 && store.machineUpdateFor(AGENT) === null; turn += 1) await settle();
+    return { store, world, sent };
+  }
+
+  it("reads the machine with the workspace's row, and draws its card from what it said", async () => {
+    const { store, sent } = await harness(OFFERED);
+
+    expect(store.forAgent(AGENT).release_channel).toBe("beta");
+    expect(store.machineUpdateFor(AGENT)).toMatchObject({
+      installed_version: "0.2.0",
+      candidate_version: "0.3.0",
+      is_update_available: true,
+      reach: "REACHED",
+    });
+    expect(machineCardFor(store.machineUpdateFor(AGENT), { nowMs: Date.now(), isRestartOffered: false })).toMatchObject({
+      state: "available",
+      actions: [{ kind: "update", label: "Update", version: "0.3.0" }],
+    });
+    // The machine followed `stable`, and its workspace follows `beta`.
+    expect(sent).toEqual([
+      { line: "GET /update", body: null },
+      { line: "POST /update/check", body: { channel: "beta" } },
+    ]);
+  });
+
+  it("has no card for a workspace whose machine names no update, and sends its machine nothing", async () => {
+    const { store, sent } = await harness(OFFERED, ["snapshot", "catalog"]);
+    for (let turn = 0; turn < 5; turn += 1) await settle();
+
+    expect(store.forAgent(AGENT).release_channel).toBe("beta");
+    expect(store.machineUpdateFor(AGENT)).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
+  it("starts the update to the version it is given, on the workspace's channel, and shows the run", async () => {
+    const { store, world, sent } = await harness(OFFERED);
+    sent.length = 0;
+    world.update = { ...OFFERED, activity: "DOWNLOADING", last_run: machineUpdateRun({ finished_at: null, outcome: null }) };
+
+    const failure = await store.startMachineUpdate(AGENT, "0.3.0");
+
+    expect(failure).toBeNull();
+    expect(sent).toEqual([{ line: "POST /update/start", body: { channel: "beta", version: "0.3.0" } }]);
+    expect(store.machineUpdateFor(AGENT)).toMatchObject({ activity: "DOWNLOADING", pending_start_version: null });
+  });
+
+  it("words the machine's refusal of a start for another version than the one it is installing", async () => {
+    const { store, world } = await harness(OFFERED);
+    world.startAnswer = () =>
+      forwardedResponse({ code: "UPDATE_IN_PROGRESS", error: "Another version is being installed.", detail: null }, 409);
+
+    const failure = await store.startMachineUpdate(AGENT, "0.4.0");
+
+    expect(failure).toMatchObject({
+      error: {
+        message:
+          "This workspace's machine is already installing another version of its software. Wait for it to finish, " +
+          "then check again.",
+      },
+      code: "UPDATE_IN_PROGRESS",
+      isReportable: false,
+    });
+  });
+
+  it("asks the machine to check its workspace's channel, and words a check the machine was not reached for", async () => {
+    const { store, world, sent } = await harness(OFFERED);
+    sent.length = 0;
+
+    expect(await store.checkMachineUpdate(AGENT)).toBeNull();
+    world.checkAnswer = () => jsonResponse({ error: "The machine did not answer.", code: "UPSTREAM_UNREACHABLE" }, 502);
+    const failure = await store.checkMachineUpdate(AGENT);
+
+    expect(sent).toEqual([
+      { line: "POST /update/check", body: { channel: "beta" } },
+      { line: "POST /update/check", body: { channel: "beta" } },
+    ]);
+    expect(failure).toMatchObject({
+      error: { message: "Couldn't reach this workspace's machine. Make sure it's running, then try again." },
+      code: "UPSTREAM_UNREACHABLE",
+      isReportable: false,
+    });
+  });
+
+  it("puts the notice of an update away in this window, and keeps it away through the next read", async () => {
+    const updated = machineUpdate({ installed_version: "0.3.0", candidate_version: "0.3.0", channel: "beta", last_run: machineUpdateRun() });
+    const { store } = await harness(updated);
+    const cardState = () =>
+      machineCardFor(store.machineUpdateFor(AGENT), { nowMs: Date.parse("2026-12-01T12:00:00Z"), isRestartOffered: false })?.state;
+    expect(cardState()).toBe("updated");
+
+    store.dismissMachineUpdateNotice(AGENT);
+
+    expect(cardState()).toBe("up-to-date");
+  });
+
+  it("keeps the machine's part of a stopped workspace's row, which the rest of the row does not show", async () => {
+    const { store, world } = await harness(OFFERED);
+
+    world.liveness = "STOPPED";
+
+    expect(store.publishedFor(AGENT)).toBeNull();
+    expect(store.machineUpdateFor(AGENT)).toMatchObject({ installed_version: "0.2.0" });
+  });
+
+  it("has no machine part for a workspace it has heard nothing of", () => {
+    expect(new UpdatesStore().machineUpdateFor("agent-never-seen")).toBeNull();
   });
 });

@@ -37,6 +37,8 @@ from imbue.minds.desktop_client.account_documents.data_types import RecordT
 from imbue.minds.desktop_client.account_documents.data_types import document_record_from_wire
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudKeyNotCurrentCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudRecordFormatTooNewCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSyncConflictCliError
 from imbue.minds.errors import AccountDocumentRemovedElsewhereError
 from imbue.minds.errors import AccountDocumentTooNewError
@@ -103,6 +105,17 @@ class AccountDocumentStore(MutableModel, ABC, Generic[RecordT]):
         return True
 
     # Replica persistence
+    def _sealing_key_check_of(self, record: RecordT) -> str | None:
+        """The check value (base64) of the key the record's payload was sealed under here; None when it is not known."""
+        return None
+
+    def _on_key_not_current(self, user_id: str, account_email: str) -> None:
+        """Called when the connector refuses a push for naming a key that is not the account's."""
+
+    def _row_once_acknowledged(self, acked: RecordT) -> RecordT:
+        """The row to keep for a record the connector acknowledged: without what only an unpushed row needs."""
+        return acked
+
     def _replica_path(self, user_id: str) -> Path:
         return self._replica_dir() / f"{user_id}.json"
 
@@ -200,6 +213,33 @@ class AccountDocumentStore(MutableModel, ABC, Generic[RecordT]):
             return sorted(self._records_by_user_id)
 
     # Push / pull
+    def _wire_for_push(self, record: RecordT, push_revision: int) -> dict[str, object]:
+        """The document as a push sends it, naming the key a payload it carries was sealed under."""
+        wire = record.to_wire(
+            self._document_kind(), push_revision, is_payload_included=self._is_payload_included_on_push()
+        )
+        sealing_key_check = self._sealing_key_check_of(record)
+        if wire.get("encrypted_payload") is not None and sealing_key_check is not None:
+            wire["sealing_key_check"] = sealing_key_check
+        return wire
+
+    def _send_document(
+        self, cli: ImbueCloudCli, user_id: str, account_email: str, wire: Mapping[str, object]
+    ) -> dict[str, object]:
+        """Send one push.
+
+        A refusal for the key the push names has the device check its key
+        before the refusal is raised, and one for a stored row a newer app
+        wrote is raised as this kind's own too-new error.
+        """
+        try:
+            return cli.sync_document_push(account_email, wire)
+        except ImbueCloudKeyNotCurrentCliError:
+            self._on_key_not_current(user_id, account_email)
+            raise
+        except ImbueCloudRecordFormatTooNewCliError as e:
+            raise self._too_new_error() from e
+
     def _push_document(self, user_id: str, account_email: str, record: RecordT) -> RecordT:
         """CAS-push one document; on a revision conflict, rebase once onto the stored revision (local wins)."""
         if self.cli is None:
@@ -207,10 +247,10 @@ class AccountDocumentStore(MutableModel, ABC, Generic[RecordT]):
         if self._is_record_too_new(record):
             raise self._too_new_error()
         kind = self._document_kind()
-        is_payload_included = self._is_payload_included_on_push()
-        wire = record.to_wire(kind, record.revision + 1, is_payload_included=is_payload_included)
         try:
-            stored = self.cli.sync_document_push(account_email, wire)
+            stored = self._send_document(
+                self.cli, user_id, account_email, self._wire_for_push(record, record.revision + 1)
+            )
         except ImbueCloudSyncConflictCliError as conflict:
             if conflict.stored_record is None:
                 if record.state == DOCUMENT_STATE_DELETED:
@@ -234,11 +274,14 @@ class AccountDocumentStore(MutableModel, ABC, Generic[RecordT]):
                     return stored_record
                 raise self._removed_elsewhere_error() from conflict
             server_revision = int(str(conflict.stored_record.get("revision", 0)))
-            rebased = record.to_wire(kind, server_revision + 1, is_payload_included=is_payload_included)
-            stored = self.cli.sync_document_push(account_email, rebased)
-        acked = record.model_copy_update(
-            to_update(record.field_ref().revision, int(str(stored.get("revision", record.revision + 1)))),
-            to_update(record.field_ref().is_dirty, False),
+            stored = self._send_document(
+                self.cli, user_id, account_email, self._wire_for_push(record, server_revision + 1)
+            )
+        acked = self._row_once_acknowledged(
+            record.model_copy_update(
+                to_update(record.field_ref().revision, int(str(stored.get("revision", record.revision + 1)))),
+                to_update(record.field_ref().is_dirty, False),
+            )
         )
         with self._lock:
             self._load_unlocked()

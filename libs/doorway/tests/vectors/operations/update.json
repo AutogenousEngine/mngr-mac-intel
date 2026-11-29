@@ -1,0 +1,1406 @@
+{
+  "cases": [
+    {
+      "name": "A machine that was never checked answers the version it runs, and nothing of a check or a run",
+      "operation": "update",
+      "only": "doorway",
+      "body": null,
+      "files_before": {},
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "installed_version": "0.2.0",
+        "channel": null,
+        "candidate_version": null,
+        "is_update_available": false,
+        "checked_at": null,
+        "check_failure": null,
+        "activity": "IDLE",
+        "last_run": null
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "What the last check and the last run came to is answered as the updater wrote it, with the end of what the run printed",
+      "operation": "update",
+      "only": "doorway",
+      "body": null,
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-11-30T09:00:00Z",
+            "finished_at": "2026-11-30T09:01:10Z",
+            "outcome": "ROLLED_BACK",
+            "reason": "NOT_SERVING_AFTER_INSTALL",
+            "is_way_back_kept": true
+          }
+        },
+        "update/last.log": "Setting up imbue-doorway (0.3.0) ...\nThe doorway did not come up, so 0.2.0 is put back.\n"
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "installed_version": "0.2.0",
+        "channel": "stable",
+        "candidate_version": "0.3.0",
+        "is_update_available": true,
+        "checked_at": "2026-12-01T10:15:00Z",
+        "check_failure": null,
+        "activity": "IDLE",
+        "last_run": {
+          "target_version": "0.3.0",
+          "from_version": "0.2.0",
+          "channel": "stable",
+          "started_at": "2026-11-30T09:00:00Z",
+          "finished_at": "2026-11-30T09:01:10Z",
+          "outcome": "ROLLED_BACK",
+          "reason": "NOT_SERVING_AFTER_INSTALL",
+          "is_way_back_kept": true,
+          "log_tail": "Setting up imbue-doorway (0.3.0) ...\nThe doorway did not come up, so 0.2.0 is put back.\n"
+        }
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-11-30T09:00:00Z",
+            "finished_at": "2026-11-30T09:01:10Z",
+            "outcome": "ROLLED_BACK",
+            "reason": "NOT_SERVING_AFTER_INSTALL",
+            "is_way_back_kept": true
+          }
+        },
+        "update/last.log": "Setting up imbue-doorway (0.3.0) ...\nThe doorway did not come up, so 0.2.0 is put back.\n",
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "The version a machine runs is its doorway's own, and a candidate that is that version is no update, whatever the updater's state says",
+      "operation": "update",
+      "only": "doorway",
+      "body": null,
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.1.0",
+          "candidate_version": "0.2.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": null
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "installed_version": "0.2.0",
+        "channel": "stable",
+        "candidate_version": "0.2.0",
+        "is_update_available": false,
+        "checked_at": "2026-12-01T10:15:00Z",
+        "check_failure": null,
+        "activity": "IDLE",
+        "last_run": null
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.1.0",
+          "candidate_version": "0.2.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": null
+        },
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A check that failed is answered with why, and with the candidate the machine had",
+      "operation": "update",
+      "only": "doorway",
+      "body": null,
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": "REPOSITORY_NOT_REACHED",
+          "activity": "IDLE",
+          "last_run": null
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "installed_version": "0.2.0",
+        "channel": "stable",
+        "candidate_version": "0.3.0",
+        "is_update_available": true,
+        "checked_at": "2026-12-01T10:15:00Z",
+        "check_failure": "REPOSITORY_NOT_REACHED",
+        "activity": "IDLE",
+        "last_run": null
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": "REPOSITORY_NOT_REACHED",
+          "activity": "IDLE",
+          "last_run": null
+        },
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A check the updater's state says is running is answered as running",
+      "operation": "update",
+      "only": "doorway",
+      "now": "2026-12-01T10:15:30Z",
+      "body": null,
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "CHECKING",
+          "last_run": null
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "installed_version": "0.2.0",
+        "channel": "stable",
+        "candidate_version": "0.3.0",
+        "is_update_available": true,
+        "checked_at": "2026-12-01T10:15:00Z",
+        "check_failure": null,
+        "activity": "CHECKING",
+        "last_run": null
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "CHECKING",
+          "last_run": null
+        },
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A run is under way while the updater's mark of an unfinished one is there",
+      "operation": "update",
+      "only": "doorway",
+      "now": "2026-12-01T10:20:30Z",
+      "body": null,
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "INSTALLING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true
+          }
+        },
+        "update/unfinished": "DOORWAY_UPDATE_CHANNEL=stable\nDOORWAY_UPDATE_VERSION=0.3.0\n",
+        "update/last.log": "Get:1 https://apt.imbuepackages.com/doorway/release stable/main amd64 imbue-doorway amd64 0.3.0\n"
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "installed_version": "0.2.0",
+        "channel": "stable",
+        "candidate_version": "0.3.0",
+        "is_update_available": true,
+        "checked_at": "2026-12-01T10:15:00Z",
+        "check_failure": null,
+        "activity": "INSTALLING",
+        "last_run": {
+          "target_version": "0.3.0",
+          "from_version": "0.2.0",
+          "channel": "stable",
+          "started_at": "2026-12-01T10:20:00Z",
+          "finished_at": null,
+          "outcome": null,
+          "reason": null,
+          "is_way_back_kept": true,
+          "log_tail": "Get:1 https://apt.imbuepackages.com/doorway/release stable/main amd64 imbue-doorway amd64 0.3.0\n"
+        }
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "INSTALLING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true
+          }
+        },
+        "update/unfinished": "DOORWAY_UPDATE_CHANNEL=stable\nDOORWAY_UPDATE_VERSION=0.3.0\n",
+        "update/last.log": "Get:1 https://apt.imbuepackages.com/doorway/release stable/main amd64 imbue-doorway amd64 0.3.0\n",
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A run the updater's state says is under way reads as idle once the mark of an unfinished one is gone",
+      "operation": "update",
+      "only": "doorway",
+      "now": "2026-12-01T10:20:30Z",
+      "body": null,
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "VERIFYING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "installed_version": "0.2.0",
+        "channel": "stable",
+        "candidate_version": "0.3.0",
+        "is_update_available": true,
+        "checked_at": "2026-12-01T10:15:00Z",
+        "check_failure": null,
+        "activity": "IDLE",
+        "last_run": {
+          "target_version": "0.3.0",
+          "from_version": "0.2.0",
+          "channel": "stable",
+          "started_at": "2026-12-01T10:20:00Z",
+          "finished_at": null,
+          "outcome": null,
+          "reason": null,
+          "is_way_back_kept": true,
+          "log_tail": ""
+        }
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "VERIFYING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true
+          }
+        },
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A run that is still unfinished more than ten minutes after it started reads as stalled",
+      "operation": "update",
+      "only": "doorway",
+      "now": "2026-12-01T10:30:01Z",
+      "body": null,
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "INSTALLING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true
+          }
+        },
+        "update/unfinished": "DOORWAY_UPDATE_CHANNEL=stable\nDOORWAY_UPDATE_VERSION=0.3.0\n"
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "installed_version": "0.2.0",
+        "channel": "stable",
+        "candidate_version": "0.3.0",
+        "is_update_available": true,
+        "checked_at": "2026-12-01T10:15:00Z",
+        "check_failure": null,
+        "activity": "STALLED",
+        "last_run": {
+          "target_version": "0.3.0",
+          "from_version": "0.2.0",
+          "channel": "stable",
+          "started_at": "2026-12-01T10:20:00Z",
+          "finished_at": null,
+          "outcome": null,
+          "reason": null,
+          "is_way_back_kept": true,
+          "log_tail": ""
+        }
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "INSTALLING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true
+          }
+        },
+        "update/unfinished": "DOORWAY_UPDATE_CHANNEL=stable\nDOORWAY_UPDATE_VERSION=0.3.0\n",
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A file of the updater's state that holds no state is answered as a machine that was never checked",
+      "operation": "update",
+      "only": "doorway",
+      "body": null,
+      "files_before": {
+        "update/state.json": "{\"channel\": \"stable\", \"candidate_version\": "
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "installed_version": "0.2.0",
+        "channel": null,
+        "candidate_version": null,
+        "is_update_available": false,
+        "checked_at": null,
+        "check_failure": null,
+        "activity": "IDLE",
+        "last_run": null
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": "{\"channel\": \"stable\", \"candidate_version\": ",
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A word of the updater's that this doorway does not know is answered as it is",
+      "operation": "update",
+      "only": "doorway",
+      "body": null,
+      "files_before": {
+        "update/state.json": {
+          "channel": "nightly",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": "PROXY_REFUSED",
+          "activity": "REBOOTING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "nightly",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": "2026-12-01T10:21:00Z",
+            "outcome": "PARTLY_UPDATED",
+            "reason": "DISK_FULL",
+            "is_way_back_kept": true
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "installed_version": "0.2.0",
+        "channel": "nightly",
+        "candidate_version": "0.3.0",
+        "is_update_available": true,
+        "checked_at": "2026-12-01T10:15:00Z",
+        "check_failure": "PROXY_REFUSED",
+        "activity": "REBOOTING",
+        "last_run": {
+          "target_version": "0.3.0",
+          "from_version": "0.2.0",
+          "channel": "nightly",
+          "started_at": "2026-12-01T10:20:00Z",
+          "finished_at": "2026-12-01T10:21:00Z",
+          "outcome": "PARTLY_UPDATED",
+          "reason": "DISK_FULL",
+          "is_way_back_kept": true,
+          "log_tail": ""
+        }
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "nightly",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": "PROXY_REFUSED",
+          "activity": "REBOOTING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "nightly",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": "2026-12-01T10:21:00Z",
+            "outcome": "PARTLY_UPDATED",
+            "reason": "DISK_FULL",
+            "is_way_back_kept": true
+          }
+        },
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A check writes the channel for the updater, starts the unit that checks and waits for it, and answers what the machine then holds",
+      "operation": "update/check",
+      "only": "doorway",
+      "body": {
+        "channel": "beta"
+      },
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": null
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "update": {
+          "installed_version": "0.2.0",
+          "channel": "stable",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": null
+        }
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": null
+        },
+        "update-request/check.env": "DOORWAY_UPDATE_CHANNEL=beta\n",
+        "update-request/request.env": null,
+        "systemctl.calls": "start imbue-doorway-update-check.service\n"
+      }
+    },
+    {
+      "name": "A check of a machine that was never checked is started as any other, and answers what the machine holds",
+      "operation": "update/check",
+      "only": "doorway",
+      "body": {
+        "channel": "stable"
+      },
+      "files_before": {},
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "update": {
+          "installed_version": "0.2.0",
+          "channel": null,
+          "candidate_version": null,
+          "is_update_available": false,
+          "checked_at": null,
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": null
+        }
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update-request/check.env": "DOORWAY_UPDATE_CHANNEL=stable\n",
+        "update-request/request.env": null,
+        "systemctl.calls": "start imbue-doorway-update-check.service\n"
+      }
+    },
+    {
+      "name": "A check for a channel that is none of the three is refused, and nothing is written or started",
+      "operation": "update/check",
+      "only": "doorway",
+      "body": {
+        "channel": "nightly"
+      },
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": null
+        }
+      },
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": null
+        },
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A check that names no channel is refused",
+      "operation": "update/check",
+      "only": "doorway",
+      "body": {},
+      "files_before": {},
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A check that names something beside its channel is refused",
+      "operation": "update/check",
+      "only": "doorway",
+      "body": {
+        "channel": "stable",
+        "version": "0.3.0"
+      },
+      "files_before": {},
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A start writes the channel and the version for the updater, starts the unit that installs without waiting for it, and answers the run as under way",
+      "operation": "update/start",
+      "only": "doorway",
+      "now": "2026-12-01T10:20:00Z",
+      "body": {
+        "channel": "stable",
+        "version": "0.3.0"
+      },
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": null
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "update": {
+          "installed_version": "0.2.0",
+          "channel": "stable",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "DOWNLOADING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": false,
+            "log_tail": ""
+          }
+        }
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": null
+        },
+        "update-request/check.env": null,
+        "update-request/request.env": "DOORWAY_UPDATE_CHANNEL=stable\nDOORWAY_UPDATE_VERSION=0.3.0\n",
+        "systemctl.calls": "start --no-block imbue-doorway-update.service\n"
+      }
+    },
+    {
+      "name": "A start for a development build writes its version as it is",
+      "operation": "update/start",
+      "only": "doorway",
+      "now": "2026-12-01T10:20:00Z",
+      "body": {
+        "channel": "alpha",
+        "version": "0.3.0~dev.20261201T101500.4f2a9c1b77de"
+      },
+      "files_before": {},
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "update": {
+          "installed_version": "0.2.0",
+          "channel": null,
+          "candidate_version": null,
+          "is_update_available": false,
+          "checked_at": null,
+          "check_failure": null,
+          "activity": "DOWNLOADING",
+          "last_run": {
+            "target_version": "0.3.0~dev.20261201T101500.4f2a9c1b77de",
+            "from_version": "0.2.0",
+            "channel": "alpha",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": false,
+            "log_tail": ""
+          }
+        }
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update-request/check.env": null,
+        "update-request/request.env": "DOORWAY_UPDATE_CHANNEL=alpha\nDOORWAY_UPDATE_VERSION=0.3.0~dev.20261201T101500.4f2a9c1b77de\n",
+        "systemctl.calls": "start --no-block imbue-doorway-update.service\n"
+      }
+    },
+    {
+      "name": "A start for the version a run is under way for answers the state, and starts nothing",
+      "operation": "update/start",
+      "only": "doorway",
+      "now": "2026-12-01T10:20:30Z",
+      "body": {
+        "channel": "stable",
+        "version": "0.3.0"
+      },
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "INSTALLING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true
+          }
+        },
+        "update/unfinished": "DOORWAY_UPDATE_CHANNEL=stable\nDOORWAY_UPDATE_VERSION=0.3.0\n"
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "update": {
+          "installed_version": "0.2.0",
+          "channel": "stable",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "INSTALLING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true,
+            "log_tail": ""
+          }
+        }
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "INSTALLING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true
+          }
+        },
+        "update/unfinished": "DOORWAY_UPDATE_CHANNEL=stable\nDOORWAY_UPDATE_VERSION=0.3.0\n",
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A start for another version than the one a run is under way for is refused, and nothing is written or started",
+      "operation": "update/start",
+      "only": "doorway",
+      "now": "2026-12-01T10:20:30Z",
+      "body": {
+        "channel": "stable",
+        "version": "0.4.0"
+      },
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "INSTALLING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true
+          }
+        },
+        "update/unfinished": "DOORWAY_UPDATE_CHANNEL=stable\nDOORWAY_UPDATE_VERSION=0.3.0\n"
+      },
+      "accounts_before": [],
+      "status": 409,
+      "answer": {
+        "code": "UPDATE_IN_PROGRESS",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "INSTALLING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true
+          }
+        },
+        "update/unfinished": "DOORWAY_UPDATE_CHANNEL=stable\nDOORWAY_UPDATE_VERSION=0.3.0\n",
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A start for the version the machine runs answers the state, and starts nothing",
+      "operation": "update/start",
+      "only": "doorway",
+      "body": {
+        "channel": "stable",
+        "version": "0.2.0"
+      },
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": null
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "update": {
+          "installed_version": "0.2.0",
+          "channel": "stable",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": null
+        }
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": null
+        },
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A start for the version a stalled run was for starts the unit that installs again, which takes the run up",
+      "operation": "update/start",
+      "only": "doorway",
+      "now": "2026-12-01T10:30:01Z",
+      "body": {
+        "channel": "stable",
+        "version": "0.3.0"
+      },
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "INSTALLING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true
+          }
+        },
+        "update/unfinished": "DOORWAY_UPDATE_CHANNEL=stable\nDOORWAY_UPDATE_VERSION=0.3.0\n"
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "update": {
+          "installed_version": "0.2.0",
+          "channel": "stable",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "INSTALLING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true,
+            "log_tail": ""
+          }
+        }
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "INSTALLING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true
+          }
+        },
+        "update/unfinished": "DOORWAY_UPDATE_CHANNEL=stable\nDOORWAY_UPDATE_VERSION=0.3.0\n",
+        "update-request/check.env": null,
+        "update-request/request.env": "DOORWAY_UPDATE_CHANNEL=stable\nDOORWAY_UPDATE_VERSION=0.3.0\n",
+        "systemctl.calls": "start --no-block imbue-doorway-update.service\n"
+      }
+    },
+    {
+      "name": "A start for another version than the one a stalled run was for is refused",
+      "operation": "update/start",
+      "only": "doorway",
+      "now": "2026-12-01T10:30:01Z",
+      "body": {
+        "channel": "stable",
+        "version": "0.4.0"
+      },
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "INSTALLING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true
+          }
+        },
+        "update/unfinished": "DOORWAY_UPDATE_CHANNEL=stable\nDOORWAY_UPDATE_VERSION=0.3.0\n"
+      },
+      "accounts_before": [],
+      "status": 409,
+      "answer": {
+        "code": "UPDATE_IN_PROGRESS",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "INSTALLING",
+          "last_run": {
+            "target_version": "0.3.0",
+            "from_version": "0.2.0",
+            "channel": "stable",
+            "started_at": "2026-12-01T10:20:00Z",
+            "finished_at": null,
+            "outcome": null,
+            "reason": null,
+            "is_way_back_kept": true
+          }
+        },
+        "update/unfinished": "DOORWAY_UPDATE_CHANNEL=stable\nDOORWAY_UPDATE_VERSION=0.3.0\n",
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A start whose version holds a character no version of the package has is refused, and nothing is written or started",
+      "operation": "update/start",
+      "only": "doorway",
+      "body": {
+        "channel": "stable",
+        "version": "0.3.0 --allow-downgrades"
+      },
+      "files_before": {
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": null
+        }
+      },
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update/state.json": {
+          "channel": "stable",
+          "installed_version": "0.2.0",
+          "candidate_version": "0.3.0",
+          "is_update_available": true,
+          "checked_at": "2026-12-01T10:15:00Z",
+          "check_failure": null,
+          "activity": "IDLE",
+          "last_run": null
+        },
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A start whose version does not begin with a digit is refused",
+      "operation": "update/start",
+      "only": "doorway",
+      "body": {
+        "channel": "stable",
+        "version": "v0.3.0"
+      },
+      "files_before": {},
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A start whose version holds a second line is refused",
+      "operation": "update/start",
+      "only": "doorway",
+      "body": {
+        "channel": "stable",
+        "version": "0.3.0\nDOORWAY_UPDATE_CHANNEL=alpha"
+      },
+      "files_before": {},
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A start for a channel that is none of the three is refused, and nothing is written or started",
+      "operation": "update/start",
+      "only": "doorway",
+      "body": {
+        "channel": "nightly",
+        "version": "0.3.0"
+      },
+      "files_before": {},
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    },
+    {
+      "name": "A start that names no version is refused",
+      "operation": "update/start",
+      "only": "doorway",
+      "body": {
+        "channel": "stable"
+      },
+      "files_before": {},
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "update-request/check.env": null,
+        "update-request/request.env": null,
+        "systemctl.calls": null
+      }
+    }
+  ]
+}

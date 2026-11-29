@@ -10,11 +10,16 @@ import type {
   LocalBackendPrerequisite,
 } from "../../../models/create";
 import {
+  MASTER_PASSWORD_REQUIRED_CODE,
   connectionBackendLabelFor,
   hostNameFormatError,
+  isMasterPasswordQuestionRaised,
   launchModeLabel,
+  withMasterPasswordAnswer,
+  withMasterPasswordUnanswered,
 } from "../../../models/create";
 import { WINDOW_LOGIN_LAPSED_SENTENCE, fallbackErrorSentence } from "../../../models/errors";
+import type { BackupsQuestionAnswer } from "../../../models/masterPassword";
 import type { MachineSizeDimension, MachineSizeDraft, MachineSizeNumbers } from "../../../models/machineSize";
 import {
   MACHINE_SIZE_DIMENSIONS,
@@ -26,6 +31,7 @@ import {
   connectionLaunchLabel,
 } from "../../../models/providers";
 import { isReconnectNeeded } from "../../../models/reconnect";
+import type { HostNameAvailabilityQuery } from "../../../platform/computer/hostNames";
 
 /** The launch select value of a connection option: the prefix plus the connection instance name. */
 export const CONNECTION_LAUNCH_PREFIX = "CONNECTION:";
@@ -104,6 +110,7 @@ export interface CreateSubmitBody {
   region: string;
   instance_type: string;
   enable_web_access: boolean;
+  use_doorway?: boolean;
   runtime?: string;
   cpu_count?: number;
   memory_gb?: number;
@@ -137,6 +144,12 @@ export function isSubmitErrorClearedByRestart(message: string): boolean {
  * gives it. */
 export function isSubmitErrorClearedBySignIn(field: string): boolean {
   return field === "account_id";
+}
+
+/** Whether the create front door refused a create because its account has yet to say whether to set a master
+ * password: the form asks, where the refusal's own sentence is written for an agent to pass on. */
+export function isMasterPasswordRequiredRefusal(result: CreateSubmitResult): boolean {
+  return result.status === 409 && result.data.code === MASTER_PASSWORD_REQUIRED_CODE;
 }
 
 /** Normalize the create API's error shapes ({error, field}, spectree 422
@@ -193,6 +206,10 @@ export class CreateFormModel {
   // new workspace right after its create. On by default under an account
   // (syncAccountDefaults), off without one, since a share needs an owner.
   enableWebAccess = false;
+  // Whether the new workspace's machine runs the doorway instead of the
+  // latchkey gateway. Starts where the env's default is, and is sent only
+  // for a compute mode the env offers it for.
+  useDoorway = false;
   // Whether the user set the switch or the backup provider by hand: an
   // explicit pick survives account changes, a default follows the account.
   private isWebAccessTouched = false;
@@ -226,6 +243,7 @@ export class CreateFormModel {
     this.accountId = defaults.account?.user_id ?? "";
     this.backupProvider = defaults.selected_backup_provider;
     this.runtime = defaults.selected_docker_runtime;
+    this.useDoorway = defaults.is_doorway_on_by_default === true;
     // Seed the repository/branch defaults (the shipped template, or the
     // operator's local worktree under just minds-start). A deep-link that
     // already set an explicit repository wins, and keeps its own branch
@@ -598,6 +616,21 @@ export class CreateFormModel {
     return this.selectedAccount()?.state === "LOCKED";
   }
 
+  /** Whether the create the form would send raises the question of setting a master password. */
+  isMasterPasswordQuestionRaised(): boolean {
+    return isMasterPasswordQuestionRaised(this.selectedAccount(), this.launchSelection().mode, this.backupProvider);
+  }
+
+  /** The account answered the question, which is then not asked of it again. */
+  noteMasterPasswordAnswer(answer: BackupsQuestionAnswer): void {
+    if (this.defaults !== null) this.defaults = withMasterPasswordAnswer(this.defaults, answer);
+  }
+
+  /** The backend says the account has yet to answer the question, whatever the form last read. */
+  noteMasterPasswordUnanswered(): void {
+    if (this.defaults !== null) this.defaults = withMasterPasswordUnanswered(this.defaults);
+  }
+
   /** Whether the picked compute boots a machine from scratch (everything but a leased Imbue Cloud host). */
   isSlowStartCompute(): boolean {
     return this.launchSelection().mode !== "IMBUE_CLOUD";
@@ -727,15 +760,26 @@ export class CreateFormModel {
     return this.launchValue === "DOCKER";
   }
 
-  hostNameAvailabilityUrl(): string {
+  /** Whether the selected compute has a machine of its own that this env lets run the doorway. */
+  isDoorwayOffered(): boolean {
+    const offered = this.defaults?.doorway_launch_modes ?? [];
+    return offered.includes(this.launchSelection().mode);
+  }
+
+  /** What the name's availability is asked for: the name, and where the workspace would be created. */
+  hostNameAvailabilityQuery(): HostNameAvailabilityQuery {
     const selection = this.launchSelection();
-    const params = new URLSearchParams({
+    return {
       name: this.hostName.trim(),
       launch_mode: selection.mode,
       account_id: this.accountId,
       cloud_account: selection.cloudAccount,
-    });
-    return `/api/v1/desktop/host-name-available?${params.toString()}`;
+    };
+  }
+
+  /** That query as one string: what a verdict is kept under, so it holds only for the name and scope it answered. */
+  hostNameAvailabilityKey(): string {
+    return new URLSearchParams({ ...this.hostNameAvailabilityQuery() }).toString();
   }
 
   /** Synchronous format check; returns whether submit may proceed name-wise. */
@@ -755,15 +799,15 @@ export class CreateFormModel {
     // anything else is stale and falls through to the server's own check.
     const isStillTaken =
       this.hostNameState === "taken" &&
-      this.hostNameTakenKey === this.hostNameAvailabilityUrl();
+      this.hostNameTakenKey === this.hostNameAvailabilityKey();
     return !isStillTaken;
   }
 
-  applyAvailabilityVerdict(url: string, isAvailable: boolean): void {
-    if (url !== this.hostNameAvailabilityUrl()) return;
+  applyAvailabilityVerdict(key: string, isAvailable: boolean): void {
+    if (key !== this.hostNameAvailabilityKey()) return;
     if (!isAvailable) {
       this.hostNameState = "taken";
-      this.hostNameTakenKey = url;
+      this.hostNameTakenKey = key;
       this.hostNameError = "That name is already taken. Pick a different one.";
     } else {
       this.hostNameState = "ok";
@@ -806,6 +850,8 @@ export class CreateFormModel {
           : "",
       enable_web_access: this.enableWebAccess,
     };
+    // Sent either way where it is offered: a create that leaves it out follows the env's default.
+    if (this.isDoorwayOffered()) body.use_doorway = this.useDoorway;
     if (this.isRuntimeShown()) body.runtime = this.runtime;
     const sizeDefaults = this.machineSizeDefaults();
     const sizeDraft = this.machineSizeDraft();

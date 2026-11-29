@@ -6,13 +6,15 @@ from uuid import uuid4
 import pytest
 from pydantic import SecretStr
 
-from imbue.minds.config.data_types import InstallationPaths
+from imbue.imbue_common.secret_wrapping import compute_key_check
+from imbue.imbue_common.secret_wrapping import generate_dek
 from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
+from imbue.minds.desktop_client.conftest import TEST_MASTER_PASSWORD
 from imbue.minds.desktop_client.conftest import make_connection_store_for_test
 from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
+from imbue.minds.desktop_client.conftest import protect_account_for_test
 from imbue.minds.desktop_client.conftest import unlock_account_with_master_password_for_test
 from imbue.minds.desktop_client.connections.connection_store import ConnectionStore
-from imbue.minds.desktop_client.connections.connection_store import _encode_encrypted_payload
 from imbue.minds.desktop_client.connections.data_types import CONNECTION_STATE_DELETED
 from imbue.minds.desktop_client.connections.data_types import ConnectionAvailability
 from imbue.minds.desktop_client.connections.data_types import ConnectionCredentialSource
@@ -22,9 +24,11 @@ from imbue.minds.desktop_client.connections.primitives import ConnectionBackend
 from imbue.minds.desktop_client.connections.primitives import ConnectionId
 from imbue.minds.desktop_client.connections.primitives import LOCAL_PROFILE_USER_ID
 from imbue.minds.desktop_client.connections.primitives import provider_instance_name_for_connection
+from imbue.minds.desktop_client.dek_store import delete_bundle_mirror
 from imbue.minds.desktop_client.dek_store import delete_dek
-from imbue.minds.desktop_client.dek_store import ensure_dek
 from imbue.minds.desktop_client.dek_store import load_dek
+from imbue.minds.desktop_client.dek_store import wrap_dek_to_bundle_json
+from imbue.minds.desktop_client.dek_store import write_dek
 from imbue.minds.errors import ConnectionNotFoundError
 from imbue.minds.errors import ConnectionRemovedElsewhereError
 from imbue.minds.errors import ConnectionRequiresMasterPasswordError
@@ -38,11 +42,19 @@ _AWS_CREDENTIALS = ConnectionCredentials(
 _AWS_PLACEMENT = {"default_region": "us-west-2", "default_instance_type": "t3.large"}
 
 
-def _unlocked_account(paths: InstallationPaths) -> tuple[str, str]:
-    """A signed-in account that is unlocked here with a master password set: ``(user_id, email)``."""
+def _unlocked_account(store: ConnectionStore) -> tuple[str, str]:
+    """A signed-in account with a master password that was entered here: ``(user_id, email)``.
+
+    The fake connector the store talks to holds the account's bundle too, as
+    it must to take the account's sealed credentials.
+    """
     user_id = str(uuid4())
-    unlock_account_with_master_password_for_test(paths, user_id)
-    return user_id, f"{uuid4().hex}@example.com"
+    email = f"{uuid4().hex}@example.com"
+    if isinstance(store.cli, FakeImbueCloudCli):
+        protect_account_for_test(store.cli, store.paths, user_id, email)
+    else:
+        unlock_account_with_master_password_for_test(store.paths, user_id)
+    return user_id, email
 
 
 def _add_aws(store: ConnectionStore, owner: str) -> ConnectionId:
@@ -55,7 +67,7 @@ def _add_aws(store: ConnectionStore, owner: str) -> ConnectionId:
 
 def test_add_to_account_encrypts_and_round_trips_the_credentials(tmp_path: Path) -> None:
     store = make_connection_store_for_test(tmp_path)
-    user_id, _email = _unlocked_account(store.paths)
+    user_id, _email = _unlocked_account(store)
 
     connection_id = _add_aws(store, user_id)
 
@@ -80,7 +92,7 @@ def test_add_to_account_encrypts_and_round_trips_the_credentials(tmp_path: Path)
 def test_add_to_account_requires_an_unlocked_account_with_a_master_password(tmp_path: Path) -> None:
     store = make_connection_store_for_test(tmp_path)
     unlocked_no_password = str(uuid4())
-    ensure_dek(store.paths, unlocked_no_password)
+    write_dek(store.paths, unlocked_no_password, generate_dek())
     with pytest.raises(ConnectionRequiresMasterPasswordError):
         _add_aws(store, unlocked_no_password)
     with pytest.raises(ConnectionRequiresMasterPasswordError):
@@ -107,7 +119,7 @@ def test_local_profile_keeps_a_plaintext_payload_and_is_never_pushed(tmp_path: P
 def test_push_inserts_at_revision_one_and_pull_keeps_the_acknowledged_row(tmp_path: Path) -> None:
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     connection_id = _add_aws(store, user_id)
 
     acked = store.push_connection(user_id, email, str(connection_id))
@@ -126,7 +138,7 @@ def test_push_dirty_leaves_a_never_acknowledged_add_to_the_add_route(tmp_path: P
     """A sync pass during credential validation must not push the row before the add route does."""
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     connection_id = _add_aws(store, user_id)
 
     store.push_dirty(user_id, email)
@@ -142,7 +154,7 @@ def test_a_reopened_store_drops_the_add_a_dead_process_never_finished_but_keeps_
     """The add route's rollback never runs for a process that died mid-registration; the next start must."""
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     unfinished_id = _add_aws(store, user_id)
     acked_id = _add_aws(store, user_id)
     store.push_connection(user_id, email, str(acked_id))
@@ -160,7 +172,7 @@ def test_a_reopened_store_drops_the_add_a_dead_process_never_finished_but_keeps_
 def test_push_rebases_once_on_a_revision_conflict_with_local_content_winning(tmp_path: Path) -> None:
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     connection_id = _add_aws(store, user_id)
     store.push_connection(user_id, email, str(connection_id))
     # Another device advanced the row (a metadata edit) while this one holds revision 1.
@@ -182,7 +194,7 @@ def test_push_never_rebases_over_a_row_a_newer_app_rewrote(tmp_path: Path) -> No
     """The connection format lives in metadata, which the server does not enforce, so the client must refuse."""
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     connection_id = _add_aws(store, user_id)
     store.push_connection(user_id, email, str(connection_id))
     server_row = cli.sync_documents_by_email[email][CONNECTION_DOCUMENT_KIND][str(connection_id)]
@@ -203,7 +215,7 @@ def test_a_tombstone_whose_server_row_is_gone_is_dropped_without_reinserting_it(
     """A conflict naming no stored row means the server has nothing to delete, so the tombstone is done."""
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     connection_id = _add_aws(store, user_id)
     store.push_connection(user_id, email, str(connection_id))
     del cli.sync_documents_by_email[email][CONNECTION_DOCUMENT_KIND][str(connection_id)]
@@ -217,7 +229,7 @@ def test_a_tombstone_whose_server_row_is_gone_is_dropped_without_reinserting_it(
 def test_pull_merges_server_rows_drops_tombstones_and_keeps_dirty_rows(tmp_path: Path) -> None:
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     # A row synced by another device, carrying a metadata key this app does not know.
     foreign_id = ConnectionId.generate()
     cli.seed_connection_document(
@@ -246,7 +258,7 @@ def test_pull_drops_clean_rows_the_server_no_longer_lists_but_keeps_dirty_ones(t
     """A tombstone the server purged is absent from the listing, not deleted in it; an unpushed edit must survive that."""
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     purged_id = _add_aws(store, user_id)
     store.push_connection(user_id, email, str(purged_id))
     unpushed_id = _add_aws(store, user_id)
@@ -263,7 +275,7 @@ def test_a_scrubbed_payload_leaves_the_connection_without_credentials_but_listed
     """Clearing the master password scrubs every payload server-side; the row stays visible and removable."""
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     scrubbed_id = ConnectionId.generate()
     cli.seed_connection_document(
         email,
@@ -284,7 +296,7 @@ def test_pull_reports_an_unreachable_connector_without_touching_the_replica(tmp_
     cli = make_fake_imbue_cloud_cli()
     cli.is_sync_offline = True
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     _add_aws(store, user_id)
 
     outcome = store.pull(user_id, email)
@@ -297,7 +309,7 @@ def test_pull_reports_an_unreachable_connector_without_touching_the_replica(tmp_
 
 def test_locked_account_lists_its_connections_but_cannot_decrypt_them(tmp_path: Path) -> None:
     store = make_connection_store_for_test(tmp_path)
-    user_id, _email = _unlocked_account(store.paths)
+    user_id, _email = _unlocked_account(store)
     _add_aws(store, user_id)
     delete_dek(store.paths, user_id)
 
@@ -320,7 +332,7 @@ def test_locked_account_lists_its_connections_but_cannot_decrypt_them(tmp_path: 
 def test_connections_a_newer_app_wrote_are_shown_read_only(tmp_path: Path, metadata: dict[str, object]) -> None:
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     newer_id = ConnectionId.generate()
     cli.seed_connection_document(email, str(newer_id), metadata)
     store.pull(user_id, email)
@@ -335,7 +347,7 @@ def test_an_undecryptable_payload_leaves_the_connection_without_credentials_but_
     """A blob this device cannot decrypt is not a newer app's work, so the row is NO_CREDENTIALS, not READ_ONLY."""
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     garbled_id = ConnectionId.generate()
     cli.seed_connection_document(
         email,
@@ -369,7 +381,7 @@ def test_pull_lets_a_newer_format_server_row_supersede_a_dirty_local_row(tmp_pat
     """An unpushed change can never land over a row a newer app wrote, so the server copy replaces it."""
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     dirty_id = _add_aws(store, user_id)
     cli.seed_connection_document(
         email, str(dirty_id), {"backend": "aws", "alias": "rewritten elsewhere", "connection_format": 99}, revision=2
@@ -388,7 +400,7 @@ def test_remove_raises_for_an_unknown_connection_and_drops_a_never_pushed_row_wi
 ) -> None:
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     with pytest.raises(ConnectionNotFoundError):
         store.remove_connection(user_id, email, str(ConnectionId.generate()))
     connection_id = _add_aws(store, user_id)
@@ -403,7 +415,7 @@ def test_remove_after_a_failed_push_tombstones_the_row_the_connector_may_hold(tm
     """A push that lost its response leaves the document on the server; the rollback must not let it come back."""
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     connection_id = _add_aws(store, user_id)
     (record,) = store.list_connections(user_id)
     cli.seed_connection_document(email, str(connection_id), record.metadata, record.encrypted_payload)
@@ -435,7 +447,7 @@ def test_update_rewrites_the_credentials_in_place_and_keeps_the_previous_row_unt
 ) -> None:
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     owner = LOCAL_PROFILE_USER_ID if is_local_profile else user_id
     connection_id = _add_aws(store, owner)
     if not is_local_profile:
@@ -470,7 +482,7 @@ def test_update_rewrites_the_credentials_in_place_and_keeps_the_previous_row_unt
 
 def test_update_restores_the_previous_row_on_rollback(tmp_path: Path) -> None:
     store = make_connection_store_for_test(tmp_path)
-    user_id, _email = _unlocked_account(store.paths)
+    user_id, _email = _unlocked_account(store)
     connection_id = _add_aws(store, user_id)
     (before,) = store.list_connections(user_id)
 
@@ -483,7 +495,7 @@ def test_update_restores_the_previous_row_on_rollback(tmp_path: Path) -> None:
 def test_update_refuses_a_tombstone_a_newer_format_row_and_a_locked_account(tmp_path: Path) -> None:
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     too_new_id = _add_aws(store, user_id)
     store.push_connection(user_id, email, str(too_new_id))
     cli.sync_documents_by_email[email][CONNECTION_DOCUMENT_KIND][str(too_new_id)]["metadata"]["connection_format"] = 99
@@ -511,7 +523,7 @@ def test_a_row_mid_update_refuses_a_removal_and_a_second_update(tmp_path: Path, 
     update's settlement must find the row it left."""
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     owner = LOCAL_PROFILE_USER_ID if is_local_profile else user_id
     connection_id = _add_aws(store, owner)
     if not is_local_profile:
@@ -535,7 +547,7 @@ def test_a_row_mid_update_refuses_a_removal_and_a_second_update(tmp_path: Path, 
 def test_a_row_mid_update_is_neither_pushed_by_a_sync_pass_nor_overwritten_by_a_pull(tmp_path: Path) -> None:
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     connection_id = _add_aws(store, user_id)
     store.push_connection(user_id, email, str(connection_id))
     store.update_connection(user_id, str(connection_id), "Rotated AWS", "AKIA…TED1", _ROTATED_AWS_CREDENTIALS)
@@ -560,7 +572,7 @@ def test_a_reopened_store_restores_the_previous_row_of_an_update_a_dead_process_
 ) -> None:
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     synced_id = _add_aws(store, user_id)
     store.push_connection(user_id, email, str(synced_id))
     local_id = _add_aws(store, LOCAL_PROFILE_USER_ID)
@@ -579,7 +591,7 @@ def test_a_reopened_store_restores_the_previous_row_of_an_update_a_dead_process_
 def test_push_refuses_to_resurrect_a_connection_removed_on_another_device(tmp_path: Path) -> None:
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     connection_id = _add_aws(store, user_id)
     store.push_connection(user_id, email, str(connection_id))
     store.update_connection(user_id, str(connection_id), "Rotated AWS", "AKIA…TED1", _ROTATED_AWS_CREDENTIALS)
@@ -598,7 +610,7 @@ def test_push_refuses_to_resurrect_a_connection_removed_on_another_device(tmp_pa
 
 def test_retain_unpushed_removals_forgets_the_account_but_not_the_local_profile(tmp_path: Path) -> None:
     store = make_connection_store_for_test(tmp_path)
-    user_id, _email = _unlocked_account(store.paths)
+    user_id, _email = _unlocked_account(store)
     _add_aws(store, user_id)
     _add_aws(store, LOCAL_PROFILE_USER_ID)
 
@@ -619,7 +631,7 @@ def test_a_removal_queued_while_offline_survives_signout_and_lands_on_the_next_r
     """The dead-session signout's push necessarily fails, so the tombstone must outlive the replica."""
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     connection_id = _add_aws(store, user_id)
     store.push_connection(user_id, email, str(connection_id))
     cli.is_sync_offline = True
@@ -630,7 +642,6 @@ def test_a_removal_queued_while_offline_survives_signout_and_lands_on_the_next_r
     (retained,) = store.list_connections(user_id)
     assert retained.state == CONNECTION_STATE_DELETED and retained.is_dirty is True
     assert retained.encrypted_payload is None
-    assert store.has_encrypted_connections(user_id) is False
     assert (store.paths.data_dir / "connections" / f"{user_id}.json").exists()
     # Re-signin: the server still holds the active row; the dirty tombstone wins the pull and the push lands it.
     cli.is_sync_offline = False
@@ -642,38 +653,9 @@ def test_a_removal_queued_while_offline_survives_signout_and_lands_on_the_next_r
     assert store.list_connections(user_id) == []
 
 
-def test_rehome_moves_decryptable_connections_into_the_local_profile_keeping_their_ids(tmp_path: Path) -> None:
-    cli: FakeImbueCloudCli = make_fake_imbue_cloud_cli()
-    store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
-    connection_id = _add_aws(store, user_id)
-    store.push_connection(user_id, email, str(connection_id))
-    # A newer client on another device rewrote the payload with a key this app
-    # does not model; the pull brings it here and re-homing must carry it through.
-    dek = load_dek(store.paths, user_id)
-    assert dek is not None
-    stored = cli.sync_documents_by_email[email][CONNECTION_DOCUMENT_KIND][str(connection_id)]
-    stored["encrypted_payload"] = _encode_encrypted_payload(
-        dek, {**_AWS_CREDENTIALS.to_plaintext_dict(), "future_key": "kept"}
-    )
-    stored["revision"] = int(stored["revision"]) + 1
-    assert store.pull(user_id, email).is_changed is True
-
-    rehomed = store.rehome_account_connections_to_local(user_id, email)
-
-    assert rehomed == [str(connection_id)]
-    assert store.list_connections(user_id) == []
-    (local_record,) = store.list_connections(LOCAL_PROFILE_USER_ID)
-    assert local_record.doc_id == str(connection_id)
-    assert local_record.payload is not None and local_record.payload["aws_access_key_id"] == "AKIA1234EXAMPLE9"
-    assert local_record.payload["future_key"] == "kept"
-    stored = cli.sync_documents_by_email[email][CONNECTION_DOCUMENT_KIND][str(connection_id)]
-    assert stored["state"] == CONNECTION_STATE_DELETED
-
-
 def test_replica_files_are_owner_only(tmp_path: Path) -> None:
     store = make_connection_store_for_test(tmp_path)
-    user_id, _email = _unlocked_account(store.paths)
+    user_id, _email = _unlocked_account(store)
     _add_aws(store, user_id)
     path = store.paths.data_dir / "connections" / f"{user_id}.json"
     assert path.stat().st_mode & 0o777 == 0o600
@@ -702,7 +684,7 @@ def test_a_local_profile_connection_carries_no_payload_and_stays_available_when_
     login exists on this machine is discovery's verdict, not the replica's."""
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
 
     connection_id = _add_aws_profile(store, user_id, "work")
     store.push_connection(user_id, email, str(connection_id))
@@ -720,13 +702,12 @@ def test_a_local_profile_connection_carries_no_payload_and_stays_available_when_
     delete_dek(store.paths, user_id)
     (view,) = store.list_views(user_id)
     assert view.availability is ConnectionAvailability.AVAILABLE
-    assert store.has_encrypted_connections(user_id) is False
 
 
 def test_a_connection_written_with_an_unknown_credential_source_is_read_only(tmp_path: Path) -> None:
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
+    user_id, email = _unlocked_account(store)
     cli.seed_connection_document(
         email,
         str(ConnectionId.generate()),
@@ -769,7 +750,7 @@ def test_update_switches_a_pasted_connection_to_a_local_profile_and_back_keeping
     tmp_path: Path,
 ) -> None:
     store = make_connection_store_for_test(tmp_path)
-    user_id, _email = _unlocked_account(store.paths)
+    user_id, _email = _unlocked_account(store)
     connection_id = _add_aws(store, user_id)
 
     store.update_connection(
@@ -807,18 +788,75 @@ def test_update_switches_a_pasted_connection_to_a_local_profile_and_back_keeping
     assert store.decrypt_credentials(user_id, record) == _AWS_CREDENTIALS
 
 
-def test_rehome_moves_a_local_profile_connection_as_it_is(tmp_path: Path) -> None:
-    cli: FakeImbueCloudCli = make_fake_imbue_cloud_cli()
+def test_a_pushed_connection_names_the_key_its_credentials_were_sealed_under(tmp_path: Path) -> None:
+    cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
-    user_id, email = _unlocked_account(store.paths)
-    connection_id = _add_aws_profile(store, user_id, "work")
-    store.push_connection(user_id, email, str(connection_id))
+    user_id, email = _unlocked_account(store)
+    dek = load_dek(store.paths, user_id)
+    assert dek is not None
 
-    rehomed = store.rehome_account_connections_to_local(user_id, email)
+    connection_id = _add_aws(store, user_id)
 
-    assert rehomed == [str(connection_id)]
-    (local_record,) = store.list_connections(LOCAL_PROFILE_USER_ID)
-    assert local_record.doc_id == str(connection_id) and local_record.payload is None
-    assert local_record.metadata["placement"]["aws_profile"] == "work"
+    (record,) = store.list_connections(user_id)
+    assert record.sealed_under_key_check == b64encode(compute_key_check(dek)).decode("ascii")
+    acked = store.push_connection(user_id, email, str(connection_id))
     stored = cli.sync_documents_by_email[email][CONNECTION_DOCUMENT_KIND][str(connection_id)]
-    assert stored["state"] == CONNECTION_STATE_DELETED
+    assert "sealing_key_check" not in stored
+    # Once the connector holds the payload, the row is the one a pull would bring.
+    assert acked.sealed_under_key_check is None
+
+
+def test_a_push_sealed_under_a_replaced_key_is_refused_stays_owed_and_has_the_device_check_its_key(
+    tmp_path: Path,
+) -> None:
+    cli = make_fake_imbue_cloud_cli()
+    store = make_connection_store_for_test(tmp_path, cli)
+    user_id, email = _unlocked_account(store)
+    key_checks_asked_for: list[tuple[str, str]] = []
+    store.check_account_key = lambda checked_user_id, checked_email: key_checks_asked_for.append(
+        (checked_user_id, checked_email)
+    )
+    connection_id = _add_aws(store, user_id)
+    # The master password was set anew on another device, with a new key.
+    cli.sync_bundle_by_email[email] = wrap_dek_to_bundle_json(
+        generate_dek(), SecretStr(TEST_MASTER_PASSWORD), key_epoch=1
+    )
+
+    with pytest.raises(WorkspaceSyncError):
+        store.push_connection(user_id, email, str(connection_id))
+
+    assert key_checks_asked_for == [(user_id, email)]
+    assert cli.sync_documents_by_email.get(email, {}).get(CONNECTION_DOCUMENT_KIND, {}) == {}
+    (record,) = store.list_connections(user_id)
+    assert record.is_dirty is True and record.revision == 0
+
+
+def test_a_push_for_an_account_whose_master_password_was_removed_elsewhere_asks_for_one(tmp_path: Path) -> None:
+    """The connector refuses the key the push names, the check that follows finds no bundle, and the dialog is
+    answered as it is for an account that never had a master password."""
+    cli = make_fake_imbue_cloud_cli()
+    store = make_connection_store_for_test(tmp_path, cli)
+    user_id, email = _unlocked_account(store)
+    store.check_account_key = lambda checked_user_id, _email: delete_bundle_mirror(store.paths, checked_user_id)
+    connection_id = _add_aws(store, user_id)
+    del cli.sync_bundle_by_email[email]
+
+    with pytest.raises(ConnectionRequiresMasterPasswordError):
+        store.push_connection(user_id, email, str(connection_id))
+
+    assert cli.sync_documents_by_email.get(email, {}).get(CONNECTION_DOCUMENT_KIND, {}) == {}
+
+
+def test_a_push_the_connector_refuses_for_want_of_a_master_password_asks_for_one(tmp_path: Path) -> None:
+    """A connector that cannot derive the default key judges no key, and still takes no credentials without a bundle."""
+    cli = make_fake_imbue_cloud_cli()
+    store = make_connection_store_for_test(tmp_path, cli)
+    user_id, email = _unlocked_account(store)
+    connection_id = _add_aws(store, user_id)
+    del cli.sync_bundle_by_email[email]
+    cli.is_default_key_unavailable = True
+
+    with pytest.raises(ConnectionRequiresMasterPasswordError):
+        store.push_connection(user_id, email, str(connection_id))
+
+    assert cli.sync_documents_by_email.get(email, {}).get(CONNECTION_DOCUMENT_KIND, {}) == {}
